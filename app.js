@@ -1,13 +1,10 @@
 "use strict";
 // ------------------------------------------------------------------
-// Fila de Mensagens — versão pública simples.
-// Tudo fica no localStorage deste aparelho/navegador, separado por
-// perfil. Senha guardada só como hash SHA-256 com sal.
+// Fila de Mensagens — versão Supabase (Auth + banco de dados).
+// Login com e-mail e senha; clientes, modelos, envios e configurações
+// ficam no Supabase, separados por vendedor pelas regras RLS.
+// A URL e a chave pública ficam em supabase-config.js.
 // ------------------------------------------------------------------
-var PROFILES_KEY = "fmp:profiles";
-var SESSION_KEY = "fmp:session";
-function dataKey(id) { return "fmp:data:" + id; }
-
 var STATUS_LABEL = {
   pendente: "Na fila",
   enviado: "Enviado",
@@ -35,148 +32,66 @@ var SUGGESTED_TEMPLATES = [
   },
 ];
 
-// ---------------- storage helpers ----------------
-function loadProfiles() {
-  try { return JSON.parse(localStorage.getItem(PROFILES_KEY)) || []; }
-  catch (e) { return []; }
-}
-function storageSet(key, value) {
-  try { localStorage.setItem(key, value); }
-  catch (e) { return false; }
-  // Espelho no IndexedDB: se o navegador apagar o localStorage (ex.:
-  // navegador interno de outro app), o perfil é restaurado daqui.
-  if (key !== SESSION_KEY) idbSet(key, value);
-  return true;
-}
-// ---------------- espelho IndexedDB ----------------
-var idbPromise = null;
-function idbOpen() {
-  if (idbPromise) return idbPromise;
-  idbPromise = new Promise(function (resolve) {
-    try {
-      if (!window.indexedDB) { resolve(null); return; }
-      var req = indexedDB.open("fmp-db", 1);
-      req.onupgradeneeded = function () { req.result.createObjectStore("kv"); };
-      req.onsuccess = function () { resolve(req.result); };
-      req.onerror = function () { resolve(null); };
-      req.onblocked = function () { resolve(null); };
-    } catch (e) { resolve(null); }
+// ---------------- cliente Supabase ----------------
+var sb = null;
+var configError = "";
+(function initSupabase() {
+  var cfg = window.SUPABASE_CONFIG || {};
+  if (!cfg.url || !cfg.publishableKey) {
+    configError = "Falta configurar o Supabase em supabase-config.js (URL e chave pública).";
+    return;
+  }
+  if (!window.supabase || !window.supabase.createClient) {
+    configError = "Não consegui carregar a biblioteca do Supabase. Confira sua internet e recarregue a página.";
+    return;
+  }
+  sb = window.supabase.createClient(cfg.url, cfg.publishableKey, {
+    auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
   });
-  return idbPromise;
-}
-function idbSet(key, value) {
-  idbOpen().then(function (db) {
-    if (!db) return;
-    try { db.transaction("kv", "readwrite").objectStore("kv").put(value, key); } catch (e) {}
-  });
-}
-function idbDel(key) {
-  idbOpen().then(function (db) {
-    if (!db) return;
-    try { db.transaction("kv", "readwrite").objectStore("kv").delete(key); } catch (e) {}
-  });
-}
-function idbGetAll() {
-  var timeout = new Promise(function (resolve) {
-    setTimeout(function () { resolve({}); }, 800);
-  });
-  var read = idbOpen().then(function (db) {
-    return new Promise(function (resolve) {
-      if (!db) { resolve({}); return; }
-      try {
-        var out = {};
-        var cursor = db.transaction("kv", "readonly").objectStore("kv").openCursor();
-        cursor.onsuccess = function () {
-          var c = cursor.result;
-          if (c) { out[c.key] = c.value; c.continue(); }
-          else resolve(out);
-        };
-        cursor.onerror = function () { resolve(out); };
-      } catch (e) { resolve({}); }
-    });
-  });
-  return Promise.race([read, timeout]);
-}
-function requestPersistentStorage() {
-  try {
-    if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
-  } catch (e) {}
-}
-function storageWorks() {
-  try {
-    var k = "fmp:test";
-    localStorage.setItem(k, "1");
-    var ok = localStorage.getItem(k) === "1";
-    localStorage.removeItem(k);
-    return ok;
-  } catch (e) { return false; }
+})();
+
+// ---------------- erros em pt-BR ----------------
+function friendlyError(err) {
+  var msg = String((err && err.message) || err || "");
+  var code = String((err && err.code) || "");
+  var low = msg.toLowerCase();
+  if (code === "23505" || low.indexOf("duplicate key") !== -1) {
+    return "Esse telefone já está na sua base.";
+  }
+  if (code === "42501" || low.indexOf("permission denied") !== -1 || low.indexOf("row-level security") !== -1) {
+    return "O banco recusou a operação (permissão/RLS). Confira se o SQL do schema foi rodado e se a API de dados está ativa no Supabase.";
+  }
+  if (low.indexOf("invalid login credentials") !== -1) return "E-mail ou senha incorretos.";
+  if (low.indexOf("email not confirmed") !== -1) {
+    return "Seu e-mail ainda não foi confirmado. Abra o link que o Supabase enviou para sua caixa de entrada e depois entre aqui.";
+  }
+  if (low.indexOf("user already registered") !== -1 || low.indexOf("already been registered") !== -1) {
+    return "Já existe uma conta com esse e-mail. Use a aba Entrar.";
+  }
+  if (low.indexOf("password should be at least") !== -1 || low.indexOf("weak password") !== -1) {
+    return "Senha fraca ou curta demais: use pelo menos 6 caracteres.";
+  }
+  if (low.indexOf("invalid email") !== -1 || low.indexOf("unable to validate email") !== -1) {
+    return "Esse e-mail não parece válido. Confira e tente de novo.";
+  }
+  if (low.indexOf("rate limit") !== -1 || low.indexOf("too many requests") !== -1) {
+    return "Muitas tentativas seguidas. Espere um minutinho e tente de novo.";
+  }
+  if (low.indexOf("failed to fetch") !== -1 || low.indexOf("network") !== -1 || low.indexOf("load failed") !== -1) {
+    return "Sem conexão com o servidor. Confira sua internet e tente de novo — nada foi perdido nesta tela.";
+  }
+  if (low.indexOf("jwt") !== -1 || low.indexOf("session") !== -1) {
+    return "Sua sessão expirou. Saia e entre de novo.";
+  }
+  return msg || "Algo deu errado. Tente de novo.";
 }
 function inAppBrowser() {
   return /WhatsApp|Instagram|FBAN|FBAV|FB_IAB|Messenger|MicroMessenger|; wv\)/i.test(navigator.userAgent || "");
 }
 function webviewWarningHtml() {
   return '<div class="notice"><b>Atenção:</b> você abriu o app dentro de outro aplicativo (ex.: WhatsApp). ' +
-    "Nesse modo, o perfil e os clientes podem sumir ao fechar. Toque no menu (⋮ ou ⋯) e escolha " +
-    "<b>“Abrir no navegador”</b> (Chrome ou Safari), entre no seu perfil lá e use sempre esse navegador.</div>";
-}
-function saveProfiles(p) { return storageSet(PROFILES_KEY, JSON.stringify(p)); }
-function emptyData(username) {
-  var seller = username ? firstName(String(username).split(/[._-]/)[0]) : "";
-  return {
-    settings: { storeName: "", sellerName: seller, goal: 200 },
-    templates: SUGGESTED_TEMPLATES.map(function (t, i) {
-      return { id: "tpl" + i, name: t.name, body: t.body };
-    }),
-    activeTemplateId: "tpl0",
-    contacts: [],
-  };
-}
-function loadData(id) {
-  try {
-    var raw = localStorage.getItem(dataKey(id));
-    if (!raw) return emptyData();
-    var d = JSON.parse(raw);
-    if (!d.settings) d.settings = { storeName: "", sellerName: "", goal: 200 };
-    if (!Array.isArray(d.templates) || !d.templates.length) d.templates = emptyData().templates;
-    if (!Array.isArray(d.contacts)) d.contacts = [];
-    if (!d.activeTemplateId) d.activeTemplateId = d.templates[0].id;
-    return d;
-  } catch (e) { return emptyData(); }
-}
-function saveData() {
-  if (!state.profile) return;
-  if (!storageSet(dataKey(state.profile.id), JSON.stringify(state.data))) {
-    toast("Não consegui salvar neste aparelho (espaço cheio?). Exporte um backup.");
-  }
-}
-function uid() {
-  return Date.now().toString(36) + Math.random().toString(36).slice(2, 9);
-}
-
-// ---------------- password hashing ----------------
-function bytesToHex(buf) {
-  return Array.prototype.map.call(new Uint8Array(buf), function (b) {
-    return ("0" + b.toString(16)).slice(-2);
-  }).join("");
-}
-function hashPasswordFnv(salt, password) {
-  // Fallback para contextos sem WebCrypto (ex.: página aberta via http).
-  var text = salt + ":" + password;
-  var h1 = 0x811c9dc5, h2 = 0x01000193;
-  for (var i = 0; i < text.length; i++) {
-    h1 = Math.imul(h1 ^ text.charCodeAt(i), 0x01000193);
-    h2 = Math.imul(h2 + text.charCodeAt(i), 0x85ebca6b);
-  }
-  return "fnv:" + (h1 >>> 0).toString(16) + (h2 >>> 0).toString(16);
-}
-function hashPassword(salt, password) {
-  var text = salt + ":" + password;
-  if (window.crypto && crypto.subtle && crypto.subtle.digest) {
-    return crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)).then(function (buf) {
-      return "sha256:" + bytesToHex(buf);
-    }, function () { return hashPasswordFnv(salt, password); });
-  }
-  return Promise.resolve(hashPasswordFnv(salt, password));
+    "Os dados agora ficam na nuvem e não somem, mas o login pode não ficar salvo nesse modo. Toque no menu (⋮ ou ⋯) e escolha " +
+    "<b>“Abrir no navegador”</b> (Chrome ou Safari) para usar sem precisar entrar toda vez.</div>";
 }
 
 // ---------------- phone / template logic ----------------
@@ -194,7 +109,7 @@ function normalizePhone(raw) {
   return "55" + digits;
 }
 function formatPhone(phone) {
-  var d = phone.indexOf("55") === 0 ? phone.slice(2) : phone;
+  var d = String(phone || "").indexOf("55") === 0 ? String(phone).slice(2) : String(phone || "");
   if (d.length === 11) return "(" + d.slice(0, 2) + ") " + d.slice(2, 7) + "-" + d.slice(7);
   return phone;
 }
@@ -347,11 +262,13 @@ function followupDue(c) {
   var endToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59).getTime();
   return c.followupAt <= endToday;
 }
-function computeStats(contacts) {
+function computeStats(contacts, sends) {
   var mk = monthKey(new Date());
   var s = { sentToday: 0, contactedMonth: 0, replies: 0, purchases: 0, total: contacts.length, queue: 0, followups: 0 };
+  (sends || []).forEach(function (send) {
+    if (isToday(send.sentAt)) s.sentToday++;
+  });
   contacts.forEach(function (c) {
-    if (isToday(c.lastSentAt)) s.sentToday++;
     if (c.contactedMonth === mk) s.contactedMonth++;
     if (c.status === "respondeu" && isThisMonth(c.statusAt)) s.replies++;
     if (c.status === "comprou" && isThisMonth(c.statusAt)) s.purchases++;
@@ -371,24 +288,34 @@ function fmtDate(ts) {
   if (!ts) return "";
   return new Date(ts).toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" });
 }
+function ms(iso) { return iso ? new Date(iso).getTime() : null; }
+function iso(ts) { return ts ? new Date(ts).toISOString() : null; }
 
 // ---------------- app state ----------------
 var state = {
-  profile: null,       // {id, username}
-  data: null,
+  user: null,          // {id, email} do Supabase Auth
+  profile: null,       // linha de profiles
+  data: null,          // {settings, templates, contacts, sends, activeTemplateId}
+  loading: true,
+  loadError: "",
   tab: "fila",
-  queueMessage: null,  // texto editado para o cliente atual
+  queueMessage: null,
   queueContactId: null,
   clientSearch: "",
   clientFilter: "todos",
+  editingClientId: null,
   importText: "",
   importAlready: false,
-  authMode: null,      // null = escolher pela existência de perfis no aparelho
-  authSelected: null,  // username selecionado
+  authMode: "entrar",
+  passwordRecovery: false,
   authError: "",
+  authInfo: "",
   notice: "",
   webviewWarnDismissed: false,
+  busy: false,
 };
+var loadedUserId = null;
+var loadingUserId = null;
 
 function esc(s) {
   return String(s == null ? "" : s)
@@ -401,7 +328,7 @@ function toast(msg) {
   el.textContent = msg;
   el.classList.add("show");
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(function () { el.classList.remove("show"); }, 2600);
+  toastTimer = setTimeout(function () { el.classList.remove("show"); }, 3200);
 }
 function copyText(text, okMsg) {
   function done() { toast(okMsg || "Copiado!"); }
@@ -426,128 +353,207 @@ function download(filename, content, type) {
   document.body.removeChild(a);
   setTimeout(function () { URL.revokeObjectURL(url); }, 2000);
 }
-// ---------------- auth ----------------
-function findProfile(username) {
-  var key = String(username || "").trim().toLowerCase();
-  return loadProfiles().filter(function (p) { return p.username.toLowerCase() === key; })[0] || null;
+function displayName() {
+  if (state.data && state.data.settings.sellerName) return state.data.settings.sellerName;
+  if (state.profile && state.profile.username) return state.profile.username;
+  if (state.user && state.user.email) return state.user.email.split("@")[0];
+  return "Vendedor";
 }
-function createProfile(username, password) {
-  username = String(username || "").trim();
-  if (username.length < 2) return Promise.reject("Escolha um nome de usuário com pelo menos 2 letras.");
-  if (password.length < 4) return Promise.reject("A senha precisa ter pelo menos 4 caracteres.");
-  if (findProfile(username)) return Promise.reject("Já existe um perfil com esse nome neste aparelho. Use a aba Entrar.");
-  var salt = uid() + uid();
-  return hashPassword(salt, password).then(function (hash) {
-    var profile = { id: uid(), username: username, salt: salt, hash: hash, createdAt: Date.now() };
-    var profiles = loadProfiles();
-    profiles.push(profile);
-    var savedData = storageSet(dataKey(profile.id), JSON.stringify(emptyData(username)));
-    var savedProfiles = saveProfiles(profiles);
-    var readBack = loadProfiles().some(function (p) { return p.id === profile.id; });
-    if (!savedData || !savedProfiles || !readBack) {
-      throw "Não consegui salvar o perfil neste navegador. Abra o link direto no Chrome ou no Safari (fora do WhatsApp e fora de aba anônima/privada) e tente de novo.";
-    }
-    requestPersistentStorage();
-    return profile;
-  });
+function activeTemplateKey() { return "fmsb:activeTemplate:" + (state.user ? state.user.id : "anon"); }
+function rememberActiveTemplate(id) {
+  try { localStorage.setItem(activeTemplateKey(), id); } catch (e) {}
 }
-function loginProfile(username, password) {
-  var profile = findProfile(username);
-  if (!profile) return Promise.reject("Não achei esse perfil neste aparelho. Confira o nome ou crie um perfil novo.");
-  password = String(password || "");
-  // Aceita os dois formatos de hash: o perfil pode ter sido criado num
-  // contexto sem WebCrypto (fnv) e o login feito num com (sha256), ou
-  // o contrário — a senha certa nunca pode ser recusada por isso.
-  var candidates = [hashPasswordFnv(profile.salt, password)];
-  function check() {
-    if (candidates.indexOf(profile.hash) === -1) throw "Senha incorreta para esse perfil.";
-    return profile;
-  }
-  if (window.crypto && crypto.subtle && crypto.subtle.digest) {
-    var text = profile.salt + ":" + password;
-    return crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)).then(function (buf) {
-      candidates.push("sha256:" + bytesToHex(buf));
-      return check();
-    }, function () { return check(); });
-  }
-  return Promise.resolve().then(check);
-}
-function enterApp(profile, remember) {
-  state.profile = { id: profile.id, username: profile.username };
-  state.data = loadData(profile.id);
-  state.tab = "fila";
-  state.queueContactId = null;
-  state.queueMessage = null;
-  // "Manter conectado" guarda a sessão no localStorage: fechar e
-  // reabrir o navegador volta direto para o perfil. Sem marcar, a
-  // sessão é só da aba (sessionStorage) e pede a senha ao reabrir.
-  try { sessionStorage.removeItem(SESSION_KEY); } catch (e) {}
-  try { localStorage.removeItem(SESSION_KEY); } catch (e) {}
-  try {
-    if (remember === false) sessionStorage.setItem(SESSION_KEY, profile.id);
-    else localStorage.setItem(SESSION_KEY, profile.id);
-  } catch (e) {}
-  requestPersistentStorage();
-  render();
-}
-function logout() {
-  state.profile = null;
-  state.data = null;
-  state.authMode = null;
-  state.authError = "";
-  try { sessionStorage.removeItem(SESSION_KEY); } catch (e) {}
-  try { localStorage.removeItem(SESSION_KEY); } catch (e) {}
-  render();
+function recalledActiveTemplate() {
+  try { return localStorage.getItem(activeTemplateKey()); } catch (e) { return null; }
 }
 
+// ---------------- mapeamento banco <-> app ----------------
+function contactFromRow(r) {
+  return {
+    id: r.id, name: r.name || "", phone: r.phone,
+    city: r.city || "", product: r.product || "",
+    note: r.note || "", tag: r.tag || "",
+    status: r.status, attempts: r.attempts || 0,
+    createdAt: ms(r.created_at), queuedAt: ms(r.queued_at),
+    lastSentAt: ms(r.last_sent_at), followupAt: ms(r.followup_at),
+    statusAt: ms(r.status_at), contactedMonth: r.contacted_month || null,
+  };
+}
+function templateFromRow(r) {
+  return { id: r.id, name: r.name || "Novo modelo", body: r.body || "", createdAt: ms(r.created_at) };
+}
+function sendFromRow(r) {
+  return { id: r.id, clientId: r.client_id, templateId: r.template_id || null, sentAt: ms(r.sent_at) };
+}
+
+// Busca todas as linhas paginando (o Supabase devolve no máximo 1000 por vez).
+function fetchAll(table, orderColumn, ascending) {
+  var pageSize = 1000;
+  var all = [];
+  function page(from) {
+    return sb.from(table).select("*")
+      .order(orderColumn, { ascending: ascending !== false })
+      .range(from, from + pageSize - 1)
+      .then(function (res) {
+        if (res.error) throw res.error;
+        all = all.concat(res.data || []);
+        if ((res.data || []).length === pageSize) return page(from + pageSize);
+        return all;
+      });
+  }
+  return page(0);
+}
+
+function ensureProfile(user) {
+  return sb.from("profiles").select("*").eq("id", user.id).maybeSingle()
+    .then(function (res) {
+      if (res.error) throw res.error;
+      if (res.data) return res.data;
+      // Conta criada antes do trigger existir: cria o profile agora.
+      var username = String(user.email || "").split("@")[0];
+      return sb.from("profiles")
+        .upsert({ id: user.id, username: username, seller_name: firstName(username.split(/[._-]/)[0]) },
+          { onConflict: "id", ignoreDuplicates: true })
+        .then(function (res2) {
+          if (res2.error) throw res2.error;
+          return sb.from("profiles").select("*").eq("id", user.id).single()
+            .then(function (res3) {
+              if (res3.error) throw res3.error;
+              return res3.data;
+            });
+        });
+    });
+}
+
+function loadUserData(user, force) {
+  if (!force && (loadedUserId === user.id || loadingUserId === user.id)) return Promise.resolve();
+  loadingUserId = user.id;
+  state.user = { id: user.id, email: user.email || "" };
+  state.loading = true;
+  state.loadError = "";
+  render();
+  return ensureProfile(user)
+    .then(function (profile) {
+      state.profile = profile;
+      return Promise.all([
+        fetchAll("clients", "queued_at", true),
+        fetchAll("templates", "created_at", true),
+        fetchAll("sends", "sent_at", false),
+      ]);
+    })
+    .then(function (results) {
+      var contacts = results[0].map(contactFromRow);
+      var templates = results[1].map(templateFromRow);
+      var sends = results[2].map(sendFromRow);
+      function finish(templatesFinal) {
+        var remembered = recalledActiveTemplate();
+        var activeId = templatesFinal.some(function (t) { return t.id === remembered; })
+          ? remembered : (templatesFinal[0] && templatesFinal[0].id);
+        state.data = {
+          settings: {
+            storeName: state.profile.store_name || "",
+            sellerName: state.profile.seller_name || "",
+            goal: state.profile.goal || 200,
+          },
+          templates: templatesFinal,
+          contacts: contacts,
+          sends: sends,
+          activeTemplateId: activeId,
+        };
+        loadedUserId = user.id;
+        loadingUserId = null;
+        state.loading = false;
+        state.tab = state.tab || "fila";
+        state.queueContactId = null;
+        state.queueMessage = null;
+        render();
+      }
+      if (templates.length) { finish(templates); return null; }
+      // Primeira entrada: cria os modelos sugeridos no banco.
+      var rows = SUGGESTED_TEMPLATES.map(function (t) {
+        return { owner_id: user.id, name: t.name, body: t.body };
+      });
+      return sb.from("templates").insert(rows).select("*")
+        .then(function (res) {
+          if (res.error) throw res.error;
+          finish((res.data || []).map(templateFromRow)
+            .sort(function (a, b) { return a.createdAt - b.createdAt; }));
+        });
+    })
+    .catch(function (err) {
+      loadingUserId = null;
+      state.loading = false;
+      state.loadError = friendlyError(err);
+      render();
+    });
+}
+
+function handleSession(session) {
+  if (session && session.user && state.passwordRecovery) {
+    state.user = { id: session.user.id, email: session.user.email || "" };
+    state.loading = false;
+    render();
+    return;
+  }
+  if (session && session.user) {
+    if (loadedUserId !== session.user.id) loadUserData(session.user);
+  } else {
+    state.user = null;
+    state.profile = null;
+    state.data = null;
+    loadedUserId = null;
+    loadingUserId = null;
+    state.loading = false;
+    render();
+  }
+}
+
+// ---------------- auth ----------------
 var WA_SVG = '<svg viewBox="0 0 24 24" width="30" height="30" fill="#fff" aria-hidden="true"><path d="M12 2a10 10 0 0 0-8.6 15.1L2 22l5.1-1.3A10 10 0 1 0 12 2zm5.4 14.1c-.2.6-1.3 1.2-1.8 1.2-.5.1-1 .2-3.4-.7-2.9-1.2-4.7-4.1-4.9-4.3-.1-.2-1.1-1.5-1.1-2.9s.7-2 1-2.3c.2-.3.5-.3.7-.3h.5c.2 0 .4 0 .6.5l.9 2.1c.1.2.1.4 0 .6l-.4.6-.4.5c-.1.1-.3.3-.1.6.2.3.8 1.4 1.8 2.2 1.2 1.1 2.3 1.5 2.6 1.6.3.1.5.1.7-.1l1-1.2c.2-.3.4-.2.7-.1l2.1 1c.3.2.5.3.6.4 0 .1 0 .7-.2 1.2z"/></svg>';
 
+function renderLoading() {
+  document.getElementById("app").innerHTML =
+    '<div class="auth"><div class="logo">' + WA_SVG + "</div>" +
+    "<h1>Fila de Mensagens</h1>" +
+    '<div class="loading-box"><div class="spinner"></div><p>Carregando sua base…</p></div></div>';
+}
+function renderLoadError() {
+  document.getElementById("app").innerHTML =
+    '<div class="auth"><div class="logo">' + WA_SVG + "</div>" +
+    "<h1>Fila de Mensagens</h1>" +
+    '<div class="notice error"><b>Não consegui carregar seus dados.</b><br>' + esc(state.loadError) + "</div>" +
+    '<button class="btn btn-primary full-width" data-action="retry-load">Tentar de novo</button>' +
+    '<div class="forgot-line"><button class="btn btn-ghost" data-action="logout">Sair e entrar com outra conta</button></div></div>';
+}
+
 function renderAuth() {
-  var profiles = loadProfiles();
-  // Só a tela inicial é escolhida automaticamente (criar, se ainda não
-  // há perfil neste aparelho). Depois disso as abas sempre respondem:
-  // tocar em Entrar sem perfil mostra a explicação, nunca fica morto.
-  if (!state.authMode) state.authMode = profiles.length ? "entrar" : "criar";
   var mode = state.authMode;
   var html = '<div class="auth">';
   html += '<div class="logo">' + WA_SVG + "</div>";
   html += "<h1>Fila de Mensagens</h1>";
-  html += '<p class="muted">Prospecção de clientes pelo WhatsApp, um por vez, com mensagem pronta. Cada perfil tem sua própria base, fila, modelos e meta.</p>';
-  html += '<div class="notice">Os dados ficam salvos <b>só neste aparelho e navegador</b> — fechar e reabrir aqui não apaga nada. Se trocar de celular ou limpar o navegador, a base some — exporte um backup de vez em quando (em Ajustes). A senha separa os perfis neste aparelho; ela não recupera dados perdidos.</div>';
+  html += '<p class="muted">Prospecção de clientes pelo WhatsApp, um por vez, com mensagem pronta. Cada vendedor tem sua própria base, fila, modelos e meta — guardados na nuvem, acessíveis de qualquer aparelho.</p>';
+  if (configError) html += '<div class="notice error">' + esc(configError) + "</div>";
   if (inAppBrowser()) html += webviewWarningHtml();
-  if (!storageWorks()) {
-    html += '<div class="notice error"><b>Este navegador não está deixando salvar.</b> Abra o link direto no Chrome ou no Safari, fora do WhatsApp e fora de aba anônima/privada, senão o perfil some ao fechar.</div>';
-  }
   html += '<div class="tabs-auth" role="tablist">';
   html += '<button type="button" data-action="auth-mode" data-mode="entrar" class="' + (mode === "entrar" ? "active" : "") + '">Entrar</button>';
-  html += '<button type="button" data-action="auth-mode" data-mode="criar" class="' + (mode === "criar" ? "active" : "") + '">Criar perfil</button>';
+  html += '<button type="button" data-action="auth-mode" data-mode="criar" class="' + (mode === "criar" ? "active" : "") + '">Criar conta</button>';
   html += "</div>";
+  if (state.authInfo) html += '<div class="notice info">' + esc(state.authInfo) + "</div>";
   if (state.authError) html += '<div class="notice error">' + esc(state.authError) + "</div>";
-  if (mode === "entrar" && !profiles.length) {
-    html += '<div class="notice info">Ainda não há nenhum perfil <b>neste navegador</b>. Na primeira vez, crie seu perfil com nome de usuário e senha — depois é só entrar com eles aqui.' +
-      "<br><br>Se você já tinha criado um perfil e ele sumiu, ele foi criado dentro do WhatsApp ou em outro navegador/aparelho: os dados não passam de um navegador para outro. Crie o perfil aqui, no Chrome ou no Safari, que ele fica salvo ao fechar e reabrir. Se tiver um backup, importe em Ajustes depois de entrar.</div>";
-    html += '<button type="button" class="btn btn-primary full-width" data-action="auth-mode" data-mode="criar">Criar meu perfil</button>';
-  } else if (mode === "entrar") {
-    html += '<p class="small muted profile-pick-label">Perfis neste aparelho:</p><div class="profile-pick">';
-    profiles.forEach(function (p) {
-      var sel = state.authSelected === p.username ? " selected" : "";
-      html += '<button type="button" data-action="auth-pick" data-username="' + esc(p.username) + '" class="' + sel.trim() + '">' +
-        '<span class="avatar">' + esc(p.username.charAt(0).toUpperCase()) + "</span>" + esc(p.username) + "</button>";
-    });
-    html += "</div>";
+  if (mode === "entrar") {
     html += '<form id="login-form" novalidate>';
-    html += '<label class="field"><span>Nome de usuário</span><input name="username" autocomplete="username" value="' + esc(state.authSelected || "") + '" placeholder="Seu nome de usuário" required></label>';
+    html += '<label class="field"><span>E-mail</span><input name="email" type="email" autocomplete="email" placeholder="seu@email.com" required></label>';
     html += '<label class="field"><span>Senha</span><input name="password" type="password" autocomplete="current-password" placeholder="Sua senha" required></label>';
-    html += '<label class="checkline"><input type="checkbox" name="remember" checked><span>Manter conectado neste aparelho (não pede senha ao reabrir)</span></label>';
-    html += '<button class="btn btn-primary full-width" type="submit">Entrar</button></form>';
+    html += '<button class="btn btn-primary full-width" type="submit">Entrar</button>';
+    html += '<div class="forgot-line"><button class="btn btn-ghost" type="button" data-action="forgot-password">Esqueci minha senha</button></div>';
+    html += '<p class="small muted">Você continua conectado neste navegador. Para trocar de vendedor, use “Sair / trocar” dentro do app.</p></form>';
   } else {
     html += '<form id="create-form" novalidate>';
-    html += '<label class="field"><span>Nome de usuário</span><input name="username" autocomplete="username" placeholder="Ex.: maria.vendas" required></label>';
-    html += '<label class="field"><span>Senha</span><input name="password" type="password" autocomplete="new-password" placeholder="Pelo menos 4 caracteres" required></label>';
+    html += '<label class="field"><span>E-mail</span><input name="email" type="email" autocomplete="email" placeholder="seu@email.com" required></label>';
+    html += '<label class="field"><span>Senha</span><input name="password" type="password" autocomplete="new-password" placeholder="Pelo menos 6 caracteres" required></label>';
     html += '<label class="field"><span>Repita a senha</span><input name="password2" type="password" autocomplete="new-password" placeholder="Repita a senha" required></label>';
-    html += '<label class="checkline"><input type="checkbox" name="remember" checked><span>Manter conectado neste aparelho (não pede senha ao reabrir)</span></label>';
-    html += '<button class="btn btn-primary full-width" type="submit">Criar meu perfil</button>';
-    html += '<p class="small muted">Guarde bem a senha: sem ela não dá para abrir o perfil neste aparelho.</p></form>';
+    html += '<button class="btn btn-primary full-width" type="submit">Criar minha conta</button>';
+    html += '<p class="small muted">Cada vendedor cria a própria conta com o próprio e-mail. Se o sistema pedir confirmação, abra o link enviado para seu e-mail e depois entre aqui.</p></form>';
   }
   html += "</div>";
   document.getElementById("app").innerHTML = html;
@@ -556,54 +562,74 @@ function renderAuth() {
     if (btn) { btn.disabled = true; btn.textContent = label; }
   }
   function authFail(err) {
-    state.authError = String((err && err.message) || err || "Algo deu errado. Tente de novo.");
+    state.authError = friendlyError(err);
     renderAuth();
   }
   var loginForm = document.getElementById("login-form");
   if (loginForm) loginForm.addEventListener("submit", function (ev) {
     ev.preventDefault();
+    if (!sb) { authFail(configError); return; }
     var fd = new FormData(loginForm);
-    var username = String(fd.get("username") || "").trim();
+    var email = String(fd.get("email") || "").trim();
     var password = String(fd.get("password") || "");
-    if (!username || !password) {
-      state.authError = "Preencha o nome de usuário e a senha para entrar.";
+    if (!email || !password) {
+      state.authError = "Preencha o e-mail e a senha para entrar.";
       renderAuth();
       return;
     }
+    state.authError = "";
     authBusy(loginForm, "Entrando…");
-    var rememberLogin = !!fd.get("remember");
-    try {
-      loginProfile(username, password).then(function (profile) {
-        state.authError = "";
-        enterApp(profile, rememberLogin);
+    sb.auth.signInWithPassword({ email: email, password: password })
+      .then(function (res) {
+        if (res.error) { authFail(res.error); return; }
+        state.authInfo = "";
+        // onAuthStateChange carrega os dados; chamamos também por garantia.
+        if (res.data && res.data.session) handleSession(res.data.session);
       }, authFail);
-    } catch (err) { authFail(err); }
   });
   var createForm = document.getElementById("create-form");
   if (createForm) createForm.addEventListener("submit", function (ev) {
     ev.preventDefault();
+    if (!sb) { authFail(configError); return; }
     var fd = new FormData(createForm);
-    var username = String(fd.get("username") || "").trim();
+    var email = String(fd.get("email") || "").trim();
     var password = String(fd.get("password") || "");
-    if (!username || !password || !String(fd.get("password2") || "")) {
-      state.authError = "Preencha o nome de usuário e a senha (duas vezes) para criar o perfil.";
+    var password2 = String(fd.get("password2") || "");
+    if (!email || !password || !password2) {
+      state.authError = "Preencha o e-mail e a senha (duas vezes) para criar a conta.";
       renderAuth();
       return;
     }
-    if (password !== String(fd.get("password2"))) {
+    if (password.length < 6) {
+      state.authError = "A senha precisa ter pelo menos 6 caracteres.";
+      renderAuth();
+      return;
+    }
+    if (password !== password2) {
       state.authError = "As senhas não conferem. Digite a mesma senha nos dois campos.";
       renderAuth();
       return;
     }
-    authBusy(createForm, "Criando…");
-    var rememberCreate = !!fd.get("remember");
-    try {
-      createProfile(username, password).then(function (profile) {
-        state.authError = "";
-        enterApp(profile, rememberCreate);
-        toast("Perfil criado. Bem-vindo(a), " + profile.username + "!");
-      }, authFail);
-    } catch (err) { authFail(err); }
+    state.authError = "";
+    authBusy(createForm, "Criando conta…");
+    sb.auth.signUp({
+      email: email,
+      password: password,
+      options: { emailRedirectTo: window.location.origin + window.location.pathname },
+    }).then(function (res) {
+      if (res.error) { authFail(res.error); return; }
+      if (res.data && res.data.session) {
+        state.authInfo = "";
+        handleSession(res.data.session);
+        toast("Conta criada. Bem-vindo(a)!");
+      } else {
+        // Confirmação de e-mail ligada no Supabase.
+        state.authMode = "entrar";
+        state.authInfo = "Conta criada! Enviamos um link de confirmação para " + email +
+          ". Abra seu e-mail, clique no link e depois entre aqui com e-mail e senha. (Confira também a caixa de spam.)";
+        renderAuth();
+      }
+    }, authFail);
   });
 }
 
@@ -616,12 +642,44 @@ var NAV = [
   { id: "ajustes", label: "Ajustes", icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1"/></svg>' },
 ];
 
+function renderRecovery() {
+  var html = '<div class="auth"><div class="logo">' + WA_SVG + "</div>";
+  html += "<h1>Nova senha</h1>";
+  html += '<p class="muted">Você abriu o link de redefinição enviado para seu e-mail. Escolha a nova senha da sua conta.</p>';
+  if (state.authError) html += '<div class="notice error">' + esc(state.authError) + "</div>";
+  html += '<form id="recovery-form" novalidate>';
+  html += '<label class="field"><span>Nova senha</span><input name="next" type="password" autocomplete="new-password" placeholder="Pelo menos 6 caracteres" required></label>';
+  html += '<label class="field"><span>Repita a nova senha</span><input name="next2" type="password" autocomplete="new-password" placeholder="Repita a nova senha" required></label>';
+  html += '<button class="btn btn-primary full-width" type="submit">Salvar nova senha e entrar</button></form></div>';
+  document.getElementById("app").innerHTML = html;
+  var form = document.getElementById("recovery-form");
+  form.addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    var fd = new FormData(form);
+    var next = String(fd.get("next") || "");
+    if (next.length < 6) { state.authError = "A nova senha precisa ter pelo menos 6 caracteres."; renderRecovery(); return; }
+    if (next !== String(fd.get("next2") || "")) { state.authError = "As senhas não conferem."; renderRecovery(); return; }
+    var btn = form.querySelector('button[type="submit"]');
+    if (btn) { btn.disabled = true; btn.textContent = "Salvando…"; }
+    sb.auth.updateUser({ password: next }).then(function (res) {
+      if (res.error) { state.authError = friendlyError(res.error); renderRecovery(); return; }
+      state.passwordRecovery = false;
+      state.authError = "";
+      toast("Senha redefinida!");
+      if (state.user) loadUserData(state.user, true);
+    }, function (err) { state.authError = friendlyError(err); renderRecovery(); });
+  });
+}
+
 function render() {
-  if (!state.profile) { renderAuth(); return; }
+  if (state.passwordRecovery && state.user) { renderRecovery(); return; }
+  if (state.loading) { renderLoading(); return; }
+  if (!state.user) { renderAuth(); return; }
+  if (state.loadError || !state.data) { renderLoadError(); return; }
   var html = "";
   html += '<header class="topbar"><div class="topbar-inner">';
-  html += '<span class="avatar" aria-hidden="true">' + esc(state.profile.username.charAt(0).toUpperCase()) + "</span>";
-  html += '<span class="who">' + esc(state.profile.username) + "</span>";
+  html += '<span class="avatar" aria-hidden="true">' + esc(displayName().charAt(0).toUpperCase()) + "</span>";
+  html += '<span class="who">' + esc(displayName()) + "</span>";
   if (state.data.settings.storeName) html += '<span class="muted small">' + esc(state.data.settings.storeName) + "</span>";
   html += '<span class="spacer"></span>';
   html += '<button class="btn logout-button" data-action="logout">Sair / trocar</button>';
@@ -634,8 +692,8 @@ function render() {
   html += '<main class="wrap">';
   if (inAppBrowser() && !state.webviewWarnDismissed) {
     html += '<div class="notice"><b>Atenção:</b> você abriu o app dentro de outro aplicativo (ex.: WhatsApp). ' +
-      "Nesse modo, o perfil e os clientes podem sumir ao fechar. Toque no menu (⋮ ou ⋯), escolha " +
-      "<b>“Abrir no navegador”</b> (Chrome ou Safari) e use sempre esse navegador. Por segurança, exporte um backup em Ajustes." +
+      "Os dados ficam na nuvem e não somem, mas o login pode não ficar salvo nesse modo. Toque no menu (⋮ ou ⋯), escolha " +
+      "<b>“Abrir no navegador”</b> (Chrome ou Safari) e use sempre esse navegador." +
       '<div class="row space-top-sm"><button class="btn" data-action="dismiss-webview">Entendi</button></div></div>';
   }
   if (state.notice) html += '<div class="notice info">' + esc(state.notice) + "</div>";
@@ -650,7 +708,7 @@ function render() {
 }
 
 function statsCard() {
-  var s = computeStats(state.data.contacts);
+  var s = computeStats(state.data.contacts, state.data.sends);
   var goal = Math.max(1, Number(state.data.settings.goal) || 200);
   var pct = Math.min(100, Math.round((s.contactedMonth / goal) * 100));
   var monthName = new Date().toLocaleDateString("pt-BR", { month: "long" });
@@ -679,7 +737,7 @@ function currentQueueContact() {
 
 function viewQueue() {
   var html = statsCard();
-  var s = computeStats(state.data.contacts);
+  var s = computeStats(state.data.contacts, state.data.sends);
   var contact = currentQueueContact();
   if (!state.data.contacts.length) {
     html += '<section class="card empty"><div class="big">👋</div>' +
@@ -765,26 +823,55 @@ function refreshQueueLinks() {
   if (web) web.href = waWebLink(contact.phone, msg);
 }
 
+// Marca status gravando no Supabase. Só muda a tela depois que o banco
+// confirma; se falhar, mantém tudo como estava e avisa.
 function markStatus(contact, status) {
   var now = Date.now();
-  contact.status = status;
-  contact.statusAt = now;
+  var patch = { status: status, status_at: iso(now) };
+  var local = { status: status, statusAt: now };
   if (status === "enviado") {
-    contact.attempts = (contact.attempts || 0) + 1;
-    contact.lastSentAt = now;
-    contact.contactedMonth = monthKey(new Date());
-    var days = contact.attempts <= 1 ? 2 : 5;
-    contact.followupAt = now + days * 24 * 60 * 60 * 1000;
+    var attempts = (contact.attempts || 0) + 1;
+    var days = attempts <= 1 ? 2 : 5;
+    patch.attempts = attempts;
+    patch.last_sent_at = iso(now);
+    patch.contacted_month = monthKey(new Date());
+    patch.followup_at = iso(now + days * 24 * 60 * 60 * 1000);
+    local.attempts = attempts;
+    local.lastSentAt = now;
+    local.contactedMonth = patch.contacted_month;
+    local.followupAt = now + days * 24 * 60 * 60 * 1000;
   } else if (status === "respondeu" || status === "comprou") {
-    contact.contactedMonth = monthKey(new Date());
-    contact.followupAt = null;
+    patch.contacted_month = monthKey(new Date());
+    patch.followup_at = null;
+    local.contactedMonth = patch.contacted_month;
+    local.followupAt = null;
   } else if (status === "nao_quer") {
-    contact.followupAt = null;
+    patch.followup_at = null;
+    local.followupAt = null;
   } else if (status === "pendente") {
-    contact.followupAt = null;
-    contact.queuedAt = now;
+    patch.followup_at = null;
+    patch.queued_at = iso(now);
+    local.followupAt = null;
+    local.queuedAt = now;
   }
-  saveData();
+  return sb.from("clients").update(patch).eq("id", contact.id)
+    .then(function (res) {
+      if (res.error) throw res.error;
+      Object.assign(contact, local);
+      if (status !== "enviado") return null;
+      var tpl = activeTemplate();
+      return sb.from("sends")
+        .insert({ owner_id: state.user.id, client_id: contact.id, template_id: tpl ? tpl.id : null })
+        .select("*").single()
+        .then(function (res2) {
+          if (res2.error) {
+            toast("Status salvo, mas não consegui registrar o envio no histórico: " + friendlyError(res2.error));
+            return null;
+          }
+          state.data.sends.unshift(sendFromRow(res2.data));
+          return null;
+        });
+    });
 }
 
 // ---------------- clients tab ----------------
@@ -832,8 +919,20 @@ function viewClients() {
       html += '<a class="icon-btn" href="' + esc(main.href) + '"' + (main.newTab ? ' target="_blank" rel="noopener"' : "") +
         ' aria-label="Abrir WhatsApp de ' + esc(c.name || c.phone) + '" title="Abrir no WhatsApp">' +
         '<svg viewBox="0 0 24 24" width="20" height="20" fill="var(--wa)"><path d="M12 2a10 10 0 0 0-8.6 15.1L2 22l5.1-1.3A10 10 0 1 0 12 2zm5.4 14.1c-.2.6-1.3 1.2-1.8 1.2-.5.1-1 .2-3.4-.7-2.9-1.2-4.7-4.1-4.9-4.3-.1-.2-1.1-1.5-1.1-2.9s.7-2 1-2.3c.2-.3.5-.3.7-.3h.5c.2 0 .4 0 .6.5l.9 2.1c.1.2.1.4 0 .6l-.4.6-.4.5c-.1.1-.3.3-.1.6.2.3.8 1.4 1.8 2.2 1.2 1.1 2.3 1.5 2.6 1.6.3.1.5.1.7-.1l1-1.2c.2-.3.4-.2.7-.1l2.1 1c.3.2.5.3.6.4 0 .1 0 .7-.2 1.2z"/></svg></a>';
+      html += '<button class="icon-btn" data-action="edit-client" data-id="' + esc(c.id) + '" aria-label="Editar ' + esc(c.name || c.phone) + '" title="Editar">✎</button>';
       html += '<button class="icon-btn" data-action="delete-client" data-id="' + esc(c.id) + '" aria-label="Excluir ' + esc(c.name || c.phone) + '" title="Excluir">✕</button>';
       html += "</div>";
+      if (state.editingClientId === c.id) {
+        html += '<form class="edit-client-form" data-edit-form="' + esc(c.id) + '">';
+        html += '<label class="field"><span>Nome</span><input name="name" value="' + esc(c.name) + '"></label>';
+        html += '<label class="field"><span>Telefone com DDD</span><input name="phone" inputmode="tel" value="' + esc(formatPhone(c.phone)) + '" required></label>';
+        html += '<label class="field"><span>Cidade</span><input name="city" value="' + esc(c.city) + '"></label>';
+        html += '<label class="field"><span>Produto / interesse</span><input name="product" value="' + esc(c.product) + '"></label>';
+        html += '<label class="field"><span>Etiqueta</span><input name="tag" value="' + esc(c.tag) + '"></label>';
+        html += '<label class="field"><span>Observação</span><input name="note" value="' + esc(c.note) + '"></label>';
+        html += '<div class="row"><button class="btn btn-primary grow" type="submit">Salvar</button>' +
+          '<button class="btn grow" type="button" data-action="edit-client-cancel">Cancelar</button></div></form>';
+      }
     });
     if (list.length > shown.length) {
       html += '<p class="small muted">Mostrando ' + shown.length + " de " + list.length + ". Use a busca para achar os demais.</p>";
@@ -908,41 +1007,72 @@ function importPreviewHtml() {
   html += "</div>";
   return html;
 }
-function doImport() {
+function doImport(btn) {
+  if (state.busy) return;
   var rows = parseList(state.importText);
   if (!rows.length) { toast("Cole uma lista ou escolha um arquivo primeiro."); return; }
   var existing = {};
   state.data.contacts.forEach(function (c) { existing[c.phone] = true; });
   var now = Date.now();
-  var added = 0;
+  var toInsert = [];
   rows.forEach(function (row, i) {
     var phone = normalizePhone(row.phone);
     if (!phone || existing[phone]) return;
     existing[phone] = true;
-    var c = {
-      id: uid() + i, name: row.name || "", phone: phone,
+    var rec = {
+      owner_id: state.user.id,
+      name: row.name || "", phone: phone,
       city: row.city || "", product: row.product || "",
       note: row.note || "", tag: row.tag || "",
       status: "pendente", attempts: 0,
-      createdAt: now + i, queuedAt: now + i,
-      lastSentAt: null, followupAt: null, statusAt: now, contactedMonth: null,
+      queued_at: iso(now + i), status_at: iso(now),
+      contacted_month: null,
     };
     if (state.importAlready) {
-      c.status = "enviado";
-      c.attempts = 1;
-      c.contactedMonth = monthKey(new Date());
+      rec.status = "enviado";
+      rec.attempts = 1;
+      rec.contacted_month = monthKey(new Date());
     }
-    state.data.contacts.push(c);
-    added++;
+    toInsert.push(rec);
   });
-  saveData();
-  state.importText = "";
-  state.notice = added
-    ? added + " cliente(s) importado(s) para o perfil " + state.profile.username + "."
-    : "Nenhum cliente novo: todos já estavam na base ou eram inválidos.";
-  state.tab = added && !state.importAlready ? "fila" : "clientes";
-  state.queueContactId = null;
-  render();
+  if (!toInsert.length) {
+    state.notice = "Nenhum cliente novo: todos já estavam na base ou eram inválidos.";
+    state.tab = "clientes";
+    render();
+    return;
+  }
+  state.busy = true;
+  if (btn) { btn.disabled = true; btn.textContent = "Importando " + toInsert.length + " cliente(s)…"; }
+  var inserted = [];
+  var batches = [];
+  for (var i = 0; i < toInsert.length; i += 500) batches.push(toInsert.slice(i, i + 500));
+  batches.reduce(function (chain, batch) {
+    return chain.then(function () {
+      return sb.from("clients")
+        .upsert(batch, { onConflict: "owner_id,phone", ignoreDuplicates: true })
+        .select("*")
+        .then(function (res) {
+          if (res.error) throw res.error;
+          inserted = inserted.concat((res.data || []).map(contactFromRow));
+        });
+    });
+  }, Promise.resolve())
+    .then(function () {
+      state.busy = false;
+      state.data.contacts = state.data.contacts.concat(inserted);
+      state.importText = "";
+      state.notice = inserted.length
+        ? inserted.length + " cliente(s) importado(s) para a base de " + displayName() + "."
+        : "Nenhum cliente novo: todos já estavam na base ou eram inválidos.";
+      state.tab = inserted.length && !state.importAlready ? "fila" : "clientes";
+      state.queueContactId = null;
+      render();
+    })
+    .catch(function (err) {
+      state.busy = false;
+      toast("Não consegui importar: " + friendlyError(err));
+      render(); // mantém o texto colado para tentar de novo
+    });
 }
 
 // ---------------- templates tab ----------------
@@ -968,47 +1098,226 @@ function viewTemplates() {
     html += "</div></div>";
   });
   html += '<button class="btn btn-primary full-width" data-action="new-template">+ Novo modelo</button>';
-  html += '<p class="small muted">As alterações são salvas automaticamente neste aparelho.</p>';
+  html += '<p class="small muted">As alterações são salvas automaticamente na nuvem.</p>';
   html += "</section>";
   return html;
+}
+
+// Salva modelo com um pequeno atraso (enquanto digita), sem travar a tela.
+var templateSaveTimers = {};
+function scheduleTemplateSave(t) {
+  clearTimeout(templateSaveTimers[t.id]);
+  templateSaveTimers[t.id] = setTimeout(function () {
+    sb.from("templates").update({ name: t.name, body: t.body }).eq("id", t.id)
+      .then(function (res) {
+        if (res.error) toast("Não consegui salvar o modelo: " + friendlyError(res.error));
+      }, function (err) {
+        toast("Não consegui salvar o modelo: " + friendlyError(err));
+      });
+  }, 700);
 }
 
 // ---------------- settings tab ----------------
 function viewSettings() {
   var st = state.data.settings;
   var html = '<section class="card"><h2>Meus dados</h2>';
-  html += '<p class="small muted">Perfil: <b>' + esc(state.profile.username) + "</b> · " + state.data.contacts.length + " cliente(s) na base</p>";
+  html += '<p class="small muted">Conta: <b>' + esc(state.user.email) + "</b> · " + state.data.contacts.length + " cliente(s) na base</p>";
   html += '<label class="field"><span>Seu nome (variável {vendedor})</span><input id="set-seller" value="' + esc(st.sellerName) + '" placeholder="Ex.: Alex"></label>';
   html += '<label class="field"><span>Nome da loja (variável {loja})</span><input id="set-store" value="' + esc(st.storeName) + '" placeholder="Ex.: Valdar Móveis"></label>';
   html += '<label class="field"><span>Meta de contatos por mês</span><input id="set-goal" type="number" min="1" max="100000" inputmode="numeric" value="' + esc(st.goal) + '"></label>';
-  html += '<p class="small muted">Salvo automaticamente neste aparelho.</p></section>';
+  html += '<p class="small muted">Salvo automaticamente na nuvem. Vale em qualquer aparelho em que você entrar com esta conta.</p></section>';
 
   html += '<section class="card"><h2>Backup dos meus dados</h2>';
-  html += '<p class="small muted">Como os dados ficam só neste aparelho, exporte o backup de vez em quando. Para usar em outro celular, crie o perfil lá e importe o arquivo aqui em Ajustes.</p>';
+  html += '<p class="small muted">Os dados já ficam na nuvem, mas exportar um backup de vez em quando continua sendo uma boa segurança. Importar um backup substitui clientes, modelos e histórico desta conta pelos dados do arquivo.</p>';
   html += '<div class="row"><button class="btn btn-primary grow" data-action="export-backup">Exportar backup (.json)</button></div>';
-  html += '<label class="field backup-field"><span>Importar backup (substitui os dados deste perfil)</span>' +
+  html += '<label class="field backup-field"><span>Importar backup (substitui os dados desta conta)</span>' +
     '<input id="backup-file" type="file" accept=".json,application/json" aria-label="Arquivo de backup em JSON"></label>';
   html += '<div id="backup-confirm"></div></section>';
 
-  html += '<section class="card"><h2>Senha do perfil</h2>';
+  html += '<section class="card"><h2>Senha da conta</h2>';
   html += '<form id="change-pass-form">';
   html += '<label class="field"><span>Senha atual</span><input name="current" type="password" autocomplete="current-password" required></label>';
-  html += '<label class="field"><span>Nova senha</span><input name="next" type="password" autocomplete="new-password" placeholder="Pelo menos 4 caracteres" required></label>';
+  html += '<label class="field"><span>Nova senha</span><input name="next" type="password" autocomplete="new-password" placeholder="Pelo menos 6 caracteres" required></label>';
   html += '<button class="btn" type="submit">Trocar senha</button></form></section>';
 
-  html += '<section class="card"><h2>Excluir este perfil</h2>';
-  html += '<p class="small muted">Apaga o perfil <b>' + esc(state.profile.username) + "</b> e todos os dados dele <b>neste aparelho</b>. Não tem como desfazer — exporte um backup antes se quiser guardar.</p>";
-  html += '<div id="delete-profile-zone"><button class="btn btn-danger" data-action="delete-profile-ask">Excluir meu perfil…</button></div></section>';
+  html += '<section class="card"><h2>Excluir meus dados</h2>';
+  html += '<p class="small muted">Apaga todos os clientes, modelos e histórico da conta <b>' + esc(state.user.email) + "</b> no banco e sai do app. A conta continua existindo (dá para entrar de novo com a base vazia). Não tem como desfazer — exporte um backup antes se quiser guardar.</p>";
+  html += '<div id="delete-data-zone"><button class="btn btn-danger" data-action="delete-data-ask">Excluir meus dados…</button></div></section>';
 
   html += '<section class="card"><details class="help"><summary>Como funciona</summary>' +
     "<ul>" +
-    "<li>Cada perfil é separado: clientes, fila, modelos, contador e meta são só seus.</li>" +
-    "<li>Os dados ficam no navegador deste aparelho. Outro aparelho = base vazia, até você importar o backup.</li>" +
-    "<li>Use sempre o mesmo navegador (Chrome ou Safari). Abrir o link dentro do WhatsApp pode apagar o perfil ao fechar; fechar e reabrir no navegador certo não apaga nada.</li>" +
+    "<li>Cada conta é separada: clientes, fila, modelos, contador e meta são só seus, protegidos no banco.</li>" +
+    "<li>Os dados ficam na nuvem: entre com o mesmo e-mail e senha em qualquer celular ou PC e a base está lá.</li>" +
     "<li>Na fila, abra o WhatsApp, envie e marque <b>Enviado</b>. Sem resposta, o cliente volta como retorno em 2 dias, depois em 5 dias.</li>" +
     "<li>Quem marcar <b>Não quer receber</b> sai da fila e não volta, mesmo se for importado de novo.</li>" +
     "</ul></details></section>";
   return html;
+}
+
+var settingsSaveTimer = null;
+function scheduleSettingsSave() {
+  clearTimeout(settingsSaveTimer);
+  settingsSaveTimer = setTimeout(function () {
+    var st = state.data.settings;
+    sb.from("profiles").update({
+      seller_name: st.sellerName,
+      store_name: st.storeName,
+      goal: Math.max(1, Number(st.goal) || 200),
+    }).eq("id", state.user.id)
+      .then(function (res) {
+        if (res.error) toast("Não consegui salvar seus dados: " + friendlyError(res.error));
+        else if (state.profile) {
+          state.profile.seller_name = st.sellerName;
+          state.profile.store_name = st.storeName;
+          state.profile.goal = st.goal;
+        }
+      }, function (err) {
+        toast("Não consegui salvar seus dados: " + friendlyError(err));
+      });
+  }, 700);
+}
+
+// ---------------- backup ----------------
+function exportBackup() {
+  var payload = {
+    app: "fila-de-mensagens",
+    version: 2,
+    email: state.user.email,
+    username: displayName(),
+    exportedAt: new Date().toISOString(),
+    data: {
+      settings: state.data.settings,
+      templates: state.data.templates,
+      activeTemplateId: state.data.activeTemplateId,
+      contacts: state.data.contacts,
+      sends: state.data.sends,
+    },
+  };
+  var safeName = displayName().toLowerCase().replace(/[^a-z0-9]+/g, "-");
+  download("backup-fila-" + safeName + ".json",
+    JSON.stringify(payload, null, 2), "application/json");
+  toast("Backup exportado. Guarde esse arquivo!");
+}
+
+// Substitui os dados da conta pelos do backup (aceita backup da versão
+// antiga, que ficava no aparelho, e da versão nova).
+function importBackup(data, btn) {
+  if (state.busy) return;
+  state.busy = true;
+  if (btn) { btn.disabled = true; btn.textContent = "Importando backup…"; }
+  var ownerId = state.user.id;
+  var templateIdMap = {}; // id no arquivo -> id novo no banco
+  var clientIdMap = {};
+  function batches(rows, size) {
+    var out = [];
+    for (var i = 0; i < rows.length; i += size) out.push(rows.slice(i, i + size));
+    return out;
+  }
+  function insertBatches(table, rows) {
+    var inserted = [];
+    return batches(rows, 500).reduce(function (chain, batch) {
+      return chain.then(function () {
+        return sb.from(table).insert(batch).select("*").then(function (res) {
+          if (res.error) throw res.error;
+          inserted = inserted.concat(res.data || []);
+        });
+      });
+    }, Promise.resolve()).then(function () { return inserted; });
+  }
+  // 1) apaga o que existe (envios primeiro, por causa das referências)
+  sb.from("sends").delete().eq("owner_id", ownerId)
+    .then(function (res) { if (res.error) throw res.error;
+      return sb.from("clients").delete().eq("owner_id", ownerId); })
+    .then(function (res) { if (res.error) throw res.error;
+      return sb.from("templates").delete().eq("owner_id", ownerId); })
+    .then(function (res) {
+      if (res.error) throw res.error;
+      // 2) modelos
+      var tplRows = (data.templates || []).map(function (t) {
+        return { owner_id: ownerId, name: t.name || "Novo modelo", body: t.body || "" };
+      });
+      if (!tplRows.length) tplRows = SUGGESTED_TEMPLATES.map(function (t) {
+        return { owner_id: ownerId, name: t.name, body: t.body };
+      });
+      return insertBatches("templates", tplRows);
+    })
+    .then(function (insertedTemplates) {
+      (data.templates || []).forEach(function (t, i) {
+        if (t.id && insertedTemplates[i]) templateIdMap[t.id] = insertedTemplates[i].id;
+      });
+      if (data.activeTemplateId && templateIdMap[data.activeTemplateId]) {
+        rememberActiveTemplate(templateIdMap[data.activeTemplateId]);
+      }
+      // 3) clientes (deduplicando por telefone)
+      var seen = {};
+      var clientRows = [];
+      var oldIdsInOrder = [];
+      (data.contacts || []).forEach(function (c) {
+        var phone = normalizePhone(c.phone);
+        if (!phone || seen[phone]) return;
+        seen[phone] = true;
+        oldIdsInOrder.push(c.id || null);
+        clientRows.push({
+          owner_id: ownerId,
+          name: c.name || "", phone: phone,
+          city: c.city || "", product: c.product || "",
+          note: c.note || "", tag: c.tag || "",
+          status: STATUS_LABEL[c.status] ? c.status : "pendente",
+          attempts: Math.max(0, Number(c.attempts) || 0),
+          queued_at: iso(c.queuedAt || c.createdAt || Date.now()),
+          last_sent_at: iso(c.lastSentAt),
+          followup_at: iso(c.followupAt),
+          status_at: iso(c.statusAt || Date.now()),
+          contacted_month: /^\d{4}-\d{2}$/.test(c.contactedMonth || "") ? c.contactedMonth : null,
+        });
+      });
+      return insertBatches("clients", clientRows).then(function (insertedClients) {
+        // insert devolve na ordem enviada; casa pelo telefone por segurança
+        var byPhone = {};
+        insertedClients.forEach(function (r) { byPhone[r.phone] = r.id; });
+        clientRows.forEach(function (row, i) {
+          if (oldIdsInOrder[i]) clientIdMap[oldIdsInOrder[i]] = byPhone[row.phone];
+        });
+        return insertedClients.length;
+      });
+    })
+    .then(function (clientCount) {
+      // 4) histórico de envios, se o backup tiver
+      var sendRows = (data.sends || [])
+        .filter(function (s) { return clientIdMap[s.clientId]; })
+        .map(function (s) {
+          return {
+            owner_id: ownerId,
+            client_id: clientIdMap[s.clientId],
+            template_id: templateIdMap[s.templateId] || null,
+            sent_at: iso(s.sentAt || Date.now()),
+          };
+        });
+      return insertBatches("sends", sendRows).then(function () { return clientCount; });
+    })
+    .then(function (clientCount) {
+      // 5) configurações
+      var st = data.settings || {};
+      return sb.from("profiles").update({
+        seller_name: st.sellerName || "",
+        store_name: st.storeName || "",
+        goal: Math.max(1, Number(st.goal) || 200),
+      }).eq("id", ownerId).then(function (res) {
+        if (res.error) throw res.error;
+        return clientCount;
+      });
+    })
+    .then(function (clientCount) {
+      state.busy = false;
+      state.notice = "Backup importado: " + clientCount + " cliente(s) na base.";
+      state.tab = "fila";
+      return loadUserData(state.user, true);
+    })
+    .catch(function (err) {
+      state.busy = false;
+      toast("Falha ao importar o backup: " + friendlyError(err) + " Recarregando o que ficou no banco…");
+      loadUserData(state.user, true);
+    });
 }
 
 // ---------------- bindings ----------------
@@ -1031,7 +1340,7 @@ function bindView() {
   var qTpl = document.getElementById("queue-template");
   if (qTpl) qTpl.addEventListener("change", function () {
     state.data.activeTemplateId = qTpl.value;
-    saveData();
+    rememberActiveTemplate(qTpl.value);
     state.queueContactId = null; // regenera a mensagem com o novo modelo
     render();
   });
@@ -1046,11 +1355,59 @@ function bindView() {
   document.querySelectorAll("[data-client-status]").forEach(function (sel) {
     sel.addEventListener("change", function () {
       var c = state.data.contacts.filter(function (x) { return x.id === sel.getAttribute("data-client-status"); })[0];
-      if (c) {
-        markStatus(c, sel.value);
-        toast((c.name || formatPhone(c.phone)) + " → " + STATUS_LABEL[sel.value]);
-        render();
-      }
+      if (!c || state.busy) { render(); return; }
+      state.busy = true;
+      sel.disabled = true;
+      markStatus(c, sel.value)
+        .then(function () {
+          state.busy = false;
+          toast((c.name || formatPhone(c.phone)) + " → " + STATUS_LABEL[sel.value]);
+          render();
+        })
+        .catch(function (err) {
+          state.busy = false;
+          toast("Não consegui salvar: " + friendlyError(err));
+          render();
+        });
+    });
+  });
+  document.querySelectorAll("[data-edit-form]").forEach(function (form) {
+    form.addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      if (state.busy) return;
+      var id = form.getAttribute("data-edit-form");
+      var c = state.data.contacts.filter(function (x) { return x.id === id; })[0];
+      if (!c) return;
+      var fd = new FormData(form);
+      var phone = normalizePhone(fd.get("phone"));
+      if (!phone) { toast("Telefone inválido: precisa de DDD + celular com 9 dígitos."); return; }
+      var dup = state.data.contacts.some(function (x) { return x.id !== id && x.phone === phone; });
+      if (dup) { toast("Esse número já está na sua base."); return; }
+      var patch = {
+        name: String(fd.get("name") || "").trim(),
+        phone: phone,
+        city: String(fd.get("city") || "").trim(),
+        product: String(fd.get("product") || "").trim(),
+        tag: String(fd.get("tag") || "").trim(),
+        note: String(fd.get("note") || "").trim(),
+      };
+      state.busy = true;
+      var btn = form.querySelector('button[type="submit"]');
+      if (btn) { btn.disabled = true; btn.textContent = "Salvando…"; }
+      sb.from("clients").update(patch).eq("id", id)
+        .then(function (res) {
+          state.busy = false;
+          if (res.error) { toast("Não consegui salvar: " + friendlyError(res.error)); render(); return; }
+          Object.assign(c, patch);
+          state.editingClientId = null;
+          state.queueContactId = null;
+          toast("Cliente atualizado.");
+          render();
+        }, function (err) {
+          state.busy = false;
+          toast("Não consegui salvar: " + friendlyError(err));
+          render();
+        });
     });
   });
   var importText = document.getElementById("import-text");
@@ -1076,44 +1433,54 @@ function bindView() {
   var addOne = document.getElementById("add-one-form");
   if (addOne) addOne.addEventListener("submit", function (ev) {
     ev.preventDefault();
+    if (state.busy) return;
     var fd = new FormData(addOne);
     var phone = normalizePhone(fd.get("phone"));
     if (!phone) { toast("Telefone inválido: precisa de DDD + celular com 9 dígitos."); return; }
     var exists = state.data.contacts.some(function (c) { return c.phone === phone; });
     if (exists) { toast("Esse número já está na sua base."); return; }
-    var now = Date.now();
-    state.data.contacts.push({
-      id: uid(), name: String(fd.get("name") || "").trim(), phone: phone,
-      city: "", product: "", note: "", tag: "",
-      status: "pendente", attempts: 0, createdAt: now, queuedAt: now,
-      lastSentAt: null, followupAt: null, statusAt: now, contactedMonth: null,
-    });
-    saveData();
-    state.notice = "Cliente adicionado à fila.";
-    state.tab = "fila";
-    state.queueContactId = null;
-    render();
+    state.busy = true;
+    var btn = addOne.querySelector('button[type="submit"]');
+    if (btn) { btn.disabled = true; btn.textContent = "Adicionando…"; }
+    sb.from("clients").insert({
+      owner_id: state.user.id,
+      name: String(fd.get("name") || "").trim(),
+      phone: phone,
+    }).select("*").single()
+      .then(function (res) {
+        state.busy = false;
+        if (res.error) { toast("Não consegui adicionar: " + friendlyError(res.error)); render(); return; }
+        state.data.contacts.push(contactFromRow(res.data));
+        state.notice = "Cliente adicionado à fila.";
+        state.tab = "fila";
+        state.queueContactId = null;
+        render();
+      }, function (err) {
+        state.busy = false;
+        toast("Não consegui adicionar: " + friendlyError(err));
+        render();
+      });
   });
   document.querySelectorAll("[data-tpl-name]").forEach(function (input) {
     input.addEventListener("input", function () {
       var t = state.data.templates.filter(function (x) { return x.id === input.getAttribute("data-tpl-name"); })[0];
-      if (t) { t.name = input.value; saveData(); }
+      if (t) { t.name = input.value; scheduleTemplateSave(t); }
     });
   });
   document.querySelectorAll("[data-tpl-body]").forEach(function (ta) {
     ta.addEventListener("input", function () {
       var t = state.data.templates.filter(function (x) { return x.id === ta.getAttribute("data-tpl-body"); })[0];
-      if (t) { t.body = ta.value; saveData(); }
+      if (t) { t.body = ta.value; scheduleTemplateSave(t); }
     });
   });
   var seller = document.getElementById("set-seller");
-  if (seller) seller.addEventListener("input", function () { state.data.settings.sellerName = seller.value; saveData(); });
+  if (seller) seller.addEventListener("input", function () { state.data.settings.sellerName = seller.value; scheduleSettingsSave(); });
   var store = document.getElementById("set-store");
-  if (store) store.addEventListener("input", function () { state.data.settings.storeName = store.value; saveData(); });
+  if (store) store.addEventListener("input", function () { state.data.settings.storeName = store.value; scheduleSettingsSave(); });
   var goal = document.getElementById("set-goal");
   if (goal) goal.addEventListener("input", function () {
     var v = parseInt(goal.value, 10);
-    if (v > 0) { state.data.settings.goal = v; saveData(); }
+    if (v > 0) { state.data.settings.goal = v; scheduleSettingsSave(); }
   });
   var backupFile = document.getElementById("backup-file");
   if (backupFile) backupFile.addEventListener("change", function () {
@@ -1129,43 +1496,44 @@ function bindView() {
       }
       var zone = document.getElementById("backup-confirm");
       zone.innerHTML = '<div class="notice">Backup com <b>' + data.contacts.length + " cliente(s)</b>" +
-        (parsed.username ? " do perfil <b>" + esc(parsed.username) + "</b>" : "") +
-        ". Importar substitui os dados atuais deste perfil.</div>" +
+        (parsed.username ? " de <b>" + esc(parsed.username) + "</b>" : "") +
+        ". Importar substitui os dados atuais desta conta no banco.</div>" +
         '<div class="row"><button class="btn btn-primary" id="backup-do">Substituir pelos dados do backup</button>' +
         '<button class="btn" id="backup-cancel">Cancelar</button></div>';
       document.getElementById("backup-cancel").addEventListener("click", function () { zone.innerHTML = ""; });
       document.getElementById("backup-do").addEventListener("click", function () {
-        state.data = {
-          settings: data.settings || { storeName: "", sellerName: "", goal: 200 },
-          templates: data.templates.length ? data.templates : emptyData().templates,
-          activeTemplateId: data.activeTemplateId || (data.templates[0] && data.templates[0].id),
-          contacts: data.contacts,
-        };
-        saveData();
-        state.notice = "Backup importado: " + data.contacts.length + " cliente(s) na base.";
-        state.tab = "fila";
-        state.queueContactId = null;
-        render();
+        importBackup(data, document.getElementById("backup-do"));
       });
     }, function () { toast("Não consegui ler esse arquivo."); });
   });
   var changePass = document.getElementById("change-pass-form");
   if (changePass) changePass.addEventListener("submit", function (ev) {
     ev.preventDefault();
+    if (state.busy) return;
     var fd = new FormData(changePass);
+    var current = String(fd.get("current") || "");
     var next = String(fd.get("next") || "");
-    if (next.length < 4) { toast("A nova senha precisa ter pelo menos 4 caracteres."); return; }
-    loginProfile(state.profile.username, fd.get("current")).then(function () {
-      var profiles = loadProfiles();
-      var me = profiles.filter(function (p) { return p.id === state.profile.id; })[0];
-      var salt = uid() + uid();
-      return hashPassword(salt, next).then(function (hash) {
-        me.salt = salt; me.hash = hash;
-        saveProfiles(profiles);
+    if (next.length < 6) { toast("A nova senha precisa ter pelo menos 6 caracteres."); return; }
+    state.busy = true;
+    var btn = changePass.querySelector('button[type="submit"]');
+    if (btn) { btn.disabled = true; btn.textContent = "Trocando…"; }
+    // Confirma a senha atual antes de trocar.
+    sb.auth.signInWithPassword({ email: state.user.email, password: current })
+      .then(function (res) {
+        if (res.error) throw new Error("Senha atual incorreta.");
+        return sb.auth.updateUser({ password: next });
+      })
+      .then(function (res) {
+        state.busy = false;
+        if (res && res.error) { toast("Não consegui trocar: " + friendlyError(res.error)); render(); return; }
         toast("Senha trocada!");
         render();
+      })
+      .catch(function (err) {
+        state.busy = false;
+        toast(friendlyError(err));
+        render();
       });
-    }, function () { toast("Senha atual incorreta."); });
   });
 }
 
@@ -1175,13 +1543,37 @@ document.addEventListener("click", function (ev) {
   if (!el) return;
   var action = el.getAttribute("data-action");
   if (action === "auth-mode") { state.authMode = el.getAttribute("data-mode"); state.authError = ""; renderAuth(); }
-  else if (action === "auth-pick") {
-    state.authSelected = el.getAttribute("data-username");
-    renderAuth();
-    var pw = document.querySelector('#login-form input[name="password"]');
-    if (pw) pw.focus();
+  else if (action === "forgot-password") {
+    if (!sb) { state.authError = configError; renderAuth(); return; }
+    var emailInput = document.querySelector('#login-form input[name="email"]');
+    var email = emailInput ? emailInput.value.trim() : "";
+    if (!email) {
+      state.authError = "Digite seu e-mail no campo acima e toque em “Esqueci minha senha” de novo.";
+      renderAuth();
+      return;
+    }
+    el.disabled = true;
+    el.textContent = "Enviando…";
+    sb.auth.resetPasswordForEmail(email, {
+      redirectTo: window.location.origin + window.location.pathname,
+    }).then(function (res) {
+      if (res.error) { state.authError = friendlyError(res.error); renderAuth(); return; }
+      state.authError = "";
+      state.authInfo = "Se existir uma conta com " + email + ", enviamos um link para redefinir a senha. Confira sua caixa de entrada e o spam.";
+      renderAuth();
+    }, function (err) { state.authError = friendlyError(err); renderAuth(); });
   }
-  else if (action === "logout") { state.notice = ""; logout(); }
+  else if (action === "retry-load") {
+    state.loadError = "";
+    if (state.user) loadUserData(state.user, true);
+  }
+  else if (action === "logout") {
+    state.notice = "";
+    state.authError = "";
+    state.authInfo = "";
+    if (sb) sb.auth.signOut().then(function () { handleSession(null); }, function () { handleSession(null); });
+    else handleSession(null);
+  }
   else if (action === "dismiss-webview") { state.webviewWarnDismissed = true; render(); }
   else if (action === "tab") {
     state.tab = el.getAttribute("data-tab");
@@ -1196,141 +1588,210 @@ document.addEventListener("click", function (ev) {
   }
   else if (action === "mark") {
     var c2 = currentQueueContact();
-    if (!c2) return;
+    if (!c2 || state.busy) return;
     var status = el.getAttribute("data-status");
-    markStatus(c2, status);
-    state.queueContactId = null;
-    state.queueMessage = null;
-    toast((c2.name || formatPhone(c2.phone)) + " → " + STATUS_LABEL[status]);
-    render();
+    state.busy = true;
+    el.disabled = true;
+    el.textContent = "Salvando…";
+    markStatus(c2, status)
+      .then(function () {
+        state.busy = false;
+        state.queueContactId = null;
+        state.queueMessage = null;
+        toast((c2.name || formatPhone(c2.phone)) + " → " + STATUS_LABEL[status]);
+        render();
+      })
+      .catch(function (err) {
+        state.busy = false;
+        toast("Não consegui salvar: " + friendlyError(err));
+        render();
+      });
   }
   else if (action === "skip") {
     var c3 = currentQueueContact();
-    if (!c3) return;
-    if (c3.status === "pendente") { c3.queuedAt = Date.now(); saveData(); }
-    else { c3.followupAt = Date.now() + 24 * 60 * 60 * 1000; saveData(); }
-    state.queueContactId = null;
-    state.queueMessage = null;
-    render();
+    if (!c3 || state.busy) return;
+    var now = Date.now();
+    var patch = c3.status === "pendente"
+      ? { queued_at: iso(now) }
+      : { followup_at: iso(now + 24 * 60 * 60 * 1000) };
+    state.busy = true;
+    el.disabled = true;
+    sb.from("clients").update(patch).eq("id", c3.id)
+      .then(function (res) {
+        state.busy = false;
+        if (res.error) { toast("Não consegui pular: " + friendlyError(res.error)); render(); return; }
+        if (c3.status === "pendente") c3.queuedAt = now;
+        else c3.followupAt = now + 24 * 60 * 60 * 1000;
+        state.queueContactId = null;
+        state.queueMessage = null;
+        render();
+      }, function (err) {
+        state.busy = false;
+        toast("Não consegui pular: " + friendlyError(err));
+        render();
+      });
   }
   else if (action === "client-filter") { state.clientFilter = el.getAttribute("data-filter"); render(); }
+  else if (action === "edit-client") {
+    state.editingClientId = state.editingClientId === el.getAttribute("data-id") ? null : el.getAttribute("data-id");
+    render();
+  }
+  else if (action === "edit-client-cancel") { state.editingClientId = null; render(); }
   else if (action === "delete-client") {
     var id = el.getAttribute("data-id");
     var c4 = state.data.contacts.filter(function (x) { return x.id === id; })[0];
-    if (!c4) return;
+    if (!c4 || state.busy) return;
     if (el.getAttribute("data-confirm") === "1") {
-      state.data.contacts = state.data.contacts.filter(function (x) { return x.id !== id; });
-      saveData();
-      toast("Cliente excluído.");
-      render();
+      state.busy = true;
+      el.disabled = true;
+      el.textContent = "Excluindo…";
+      sb.from("clients").delete().eq("id", id)
+        .then(function (res) {
+          state.busy = false;
+          if (res.error) { toast("Não consegui excluir: " + friendlyError(res.error)); render(); return; }
+          state.data.contacts = state.data.contacts.filter(function (x) { return x.id !== id; });
+          state.data.sends = state.data.sends.filter(function (s) { return s.clientId !== id; });
+          if (state.editingClientId === id) state.editingClientId = null;
+          state.queueContactId = null;
+          toast("Cliente excluído.");
+          render();
+        }, function (err) {
+          state.busy = false;
+          toast("Não consegui excluir: " + friendlyError(err));
+          render();
+        });
     } else {
       el.setAttribute("data-confirm", "1");
       el.textContent = "Excluir?";
-      setTimeout(function () { render(); }, 3500);
+      setTimeout(function () { if (!state.busy) render(); }, 3500);
     }
   }
   else if (action === "export-csv") {
-    download("clientes-" + state.profile.username + ".csv", contactsCsv(state.data.contacts), "text/csv;charset=utf-8");
+    download("clientes-" + displayName().toLowerCase().replace(/[^a-z0-9]+/g, "-") + ".csv",
+      contactsCsv(state.data.contacts), "text/csv;charset=utf-8");
   }
   else if (action === "export-vcard") {
-    download("clientes-" + state.profile.username + ".vcf", contactsVCard(state.data.contacts), "text/vcard;charset=utf-8");
+    download("clientes-" + displayName().toLowerCase().replace(/[^a-z0-9]+/g, "-") + ".vcf",
+      contactsVCard(state.data.contacts), "text/vcard;charset=utf-8");
   }
-  else if (action === "do-import") doImport();
+  else if (action === "do-import") doImport(el);
   else if (action === "insert-var") {
     var ta = document.querySelector('[data-tpl-body="' + el.getAttribute("data-tpl") + '"]');
     if (ta) insertAtCursor(ta, el.getAttribute("data-var"));
   }
   else if (action === "use-template") {
     state.data.activeTemplateId = el.getAttribute("data-id");
-    saveData();
+    rememberActiveTemplate(state.data.activeTemplateId);
     state.queueContactId = null;
     render();
     toast("Modelo em uso na fila.");
   }
   else if (action === "new-template") {
-    var t = { id: uid(), name: "Novo modelo", body: "Oi, {primeiro_nome}! Aqui é {vendedor}, da {loja}. " };
-    state.data.templates.push(t);
-    saveData();
-    render();
+    if (state.busy) return;
+    state.busy = true;
+    el.disabled = true;
+    el.textContent = "Criando…";
+    sb.from("templates").insert({
+      owner_id: state.user.id,
+      name: "Novo modelo",
+      body: "Oi, {primeiro_nome}! Aqui é {vendedor}, da {loja}. ",
+    }).select("*").single()
+      .then(function (res) {
+        state.busy = false;
+        if (res.error) { toast("Não consegui criar: " + friendlyError(res.error)); render(); return; }
+        state.data.templates.push(templateFromRow(res.data));
+        render();
+      }, function (err) {
+        state.busy = false;
+        toast("Não consegui criar: " + friendlyError(err));
+        render();
+      });
   }
   else if (action === "delete-template") {
     if (state.data.templates.length <= 1) { toast("Precisa ficar pelo menos um modelo."); return; }
+    if (state.busy) return;
     var tid = el.getAttribute("data-id");
-    state.data.templates = state.data.templates.filter(function (x) { return x.id !== tid; });
-    if (state.data.activeTemplateId === tid) state.data.activeTemplateId = state.data.templates[0].id;
-    saveData();
-    state.queueContactId = null;
-    render();
+    state.busy = true;
+    el.disabled = true;
+    el.textContent = "Excluindo…";
+    sb.from("templates").delete().eq("id", tid)
+      .then(function (res) {
+        state.busy = false;
+        if (res.error) { toast("Não consegui excluir: " + friendlyError(res.error)); render(); return; }
+        state.data.templates = state.data.templates.filter(function (x) { return x.id !== tid; });
+        if (state.data.activeTemplateId === tid) {
+          state.data.activeTemplateId = state.data.templates[0].id;
+          rememberActiveTemplate(state.data.activeTemplateId);
+        }
+        state.queueContactId = null;
+        render();
+      }, function (err) {
+        state.busy = false;
+        toast("Não consegui excluir: " + friendlyError(err));
+        render();
+      });
   }
-  else if (action === "export-backup") {
-    var payload = {
-      app: "fila-de-mensagens-publica",
-      version: 1,
-      username: state.profile.username,
-      exportedAt: new Date().toISOString(),
-      data: state.data,
-    };
-    download("backup-fila-" + state.profile.username + ".json",
-      JSON.stringify(payload, null, 2), "application/json");
-    toast("Backup exportado. Guarde esse arquivo!");
+  else if (action === "export-backup") exportBackup();
+  else if (action === "delete-data-ask") {
+    var zone = document.getElementById("delete-data-zone");
+    zone.innerHTML = '<div class="notice error">Tem certeza? Isso apaga todos os clientes, modelos e histórico desta conta no banco, sem volta.</div>' +
+      '<div class="row"><button class="btn btn-danger" data-action="delete-data-do">Sim, excluir tudo</button>' +
+      '<button class="btn" data-action="delete-data-cancel">Cancelar</button></div>';
   }
-  else if (action === "delete-profile-ask") {
-    var zone = document.getElementById("delete-profile-zone");
-    zone.innerHTML = '<div class="notice error">Tem certeza? Isso apaga o perfil e todos os dados dele neste aparelho, sem volta.</div>' +
-      '<div class="row"><button class="btn btn-danger" data-action="delete-profile-do">Sim, excluir tudo</button>' +
-      '<button class="btn" data-action="delete-profile-cancel">Cancelar</button></div>';
-  }
-  else if (action === "delete-profile-cancel") render();
-  else if (action === "delete-profile-do") {
-    var profiles = loadProfiles().filter(function (p) { return p.id !== state.profile.id; });
-    saveProfiles(profiles);
-    try { localStorage.removeItem(dataKey(state.profile.id)); } catch (e) {}
-    idbDel(dataKey(state.profile.id));
-    state.notice = "";
-    logout();
-    toast("Perfil excluído deste aparelho.");
+  else if (action === "delete-data-cancel") render();
+  else if (action === "delete-data-do") {
+    if (state.busy) return;
+    state.busy = true;
+    el.disabled = true;
+    el.textContent = "Excluindo…";
+    var ownerId = state.user.id;
+    sb.from("sends").delete().eq("owner_id", ownerId)
+      .then(function (res) { if (res.error) throw res.error;
+        return sb.from("clients").delete().eq("owner_id", ownerId); })
+      .then(function (res) { if (res.error) throw res.error;
+        return sb.from("templates").delete().eq("owner_id", ownerId); })
+      .then(function (res) {
+        if (res.error) throw res.error;
+        state.busy = false;
+        toast("Dados excluídos.");
+        return sb.auth.signOut();
+      })
+      .then(function () { handleSession(null); })
+      .catch(function (err) {
+        state.busy = false;
+        toast("Não consegui excluir: " + friendlyError(err));
+        loadUserData(state.user, true);
+      });
   }
 });
 
 // ---------------- init ----------------
 (function init() {
-  function start() {
-    var sessionId = null, remembered = false;
-    try { sessionId = localStorage.getItem(SESSION_KEY); remembered = !!sessionId; } catch (e) {}
-    if (!sessionId) {
-      try { sessionId = sessionStorage.getItem(SESSION_KEY); } catch (e) {}
-    }
-    if (sessionId) {
-      var profile = loadProfiles().filter(function (p) { return p.id === sessionId; })[0];
-      if (profile) { enterApp(profile, remembered); return; }
-    }
-    render();
+  if (!sb) {
+    state.loading = false;
+    state.authError = configError;
+    renderAuth();
+    return;
   }
-  // Se o navegador apagou o localStorage mas o espelho no IndexedDB
-  // sobreviveu, restaura perfis e dados antes de mostrar a tela.
-  idbGetAll().then(function (mirror) {
-    try {
-      var localProfiles = loadProfiles();
-      if (!localProfiles.length && mirror[PROFILES_KEY]) {
-        Object.keys(mirror).forEach(function (k) {
-          if (k === PROFILES_KEY || k.indexOf("fmp:data:") === 0) {
-            try { localStorage.setItem(k, mirror[k]); } catch (e) {}
-          }
-        });
-      } else if (localProfiles.length) {
-        // Mantém o espelho em dia (ex.: perfis criados antes desta versão)
-        // e restaura dados que tenham sumido do localStorage.
-        idbSet(PROFILES_KEY, localStorage.getItem(PROFILES_KEY));
-        localProfiles.forEach(function (p) {
-          var raw = null;
-          try { raw = localStorage.getItem(dataKey(p.id)); } catch (e) {}
-          if (raw) idbSet(dataKey(p.id), raw);
-          else if (mirror[dataKey(p.id)]) {
-            try { localStorage.setItem(dataKey(p.id), mirror[dataKey(p.id)]); } catch (e) {}
-          }
-        });
-      }
-    } catch (e) {}
-    start();
-  }, start);
+  renderLoading();
+  sb.auth.onAuthStateChange(function (event, session) {
+    // setTimeout: não chamar o Supabase de dentro do próprio callback.
+    setTimeout(function () {
+      if (event === "PASSWORD_RECOVERY") state.passwordRecovery = true;
+      handleSession(session);
+    }, 0);
+  });
+  sb.auth.getSession().then(function (res) {
+    if (res.error) {
+      state.loading = false;
+      state.authError = friendlyError(res.error);
+      renderAuth();
+      return;
+    }
+    handleSession(res.data ? res.data.session : null);
+  }, function (err) {
+    state.loading = false;
+    state.authError = friendlyError(err);
+    renderAuth();
+  });
 })();
