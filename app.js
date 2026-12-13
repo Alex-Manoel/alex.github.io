@@ -1203,6 +1203,32 @@ function activeTemplate() {
   var t = selected.filter(function (x) { return x.id === state.data.activeTemplateId; })[0];
   return t || selected[0] || state.data.templates[0];
 }
+function orderedQueueTemplates() {
+  var activeId = activeTemplate() && activeTemplate().id;
+  return queueTemplates()
+    .map(function (t, index) { return { template: t, index: index }; })
+    .sort(function (a, b) {
+      var rankA = a.template.id === activeId ? 0 : 1;
+      var rankB = b.template.id === activeId ? 0 : 1;
+      return rankA - rankB || a.index - b.index;
+    })
+    .map(function (item) { return item.template; });
+}
+function orderedTemplatesForModels() {
+  var activeId = activeTemplate() && activeTemplate().id;
+  var selectedIds = queueTemplates().map(function (t) { return t.id; });
+  return state.data.templates
+    .map(function (t, index) { return { template: t, index: index }; })
+    .sort(function (a, b) {
+      function rank(item) {
+        if (item.template.id === activeId) return 0;
+        if (selectedIds.indexOf(item.template.id) >= 0) return 1;
+        return 2;
+      }
+      return rank(a) - rank(b) || a.index - b.index;
+    })
+    .map(function (item) { return item.template; });
+}
 function currentQueueContact() {
   var list = queueList(state.data.contacts);
   return list[0] || null;
@@ -1575,7 +1601,7 @@ function viewTemplates() {
   html += "<h2>Modelos de mensagem</h2>";
   html += '<p class="muted small">Toque numa variável para inserir no texto, bem onde está o cursor. Só os modelos marcados para a fila aparecem na seleção da aba Fila, e sempre fica pelo menos um.</p>';
   var selectedIds = queueTemplates().map(function (t) { return t.id; });
-  state.data.templates.forEach(function (t) {
+  orderedTemplatesForModels().forEach(function (t) {
     var isActive = t.id === activeTemplate().id;
     var inQueue = selectedIds.indexOf(t.id) >= 0;
     html += '<div class="tpl-item' + (inQueue ? " active" : "") + '">';
@@ -2429,18 +2455,22 @@ document.addEventListener("click", function (ev) {
   }
   else if (action === "use-template") {
     var addId = el.getAttribute("data-id");
-    if (!state.data.queueTemplateIds) state.data.queueTemplateIds = [];
-    if (state.data.queueTemplateIds.indexOf(addId) < 0) {
-      state.data.queueTemplateIds.push(addId);
-    }
+    var previousQueueIds = orderedQueueTemplates()
+      .map(function (t) { return t.id; })
+      .filter(function (id) { return id !== addId; });
+    state.data.queueTemplateIds = [addId].concat(previousQueueIds);
+    state.data.activeTemplateId = addId;
+    rememberActiveTemplate(addId);
     rememberQueueTemplates(state.data.queueTemplateIds);
     persistTemplateInQueue(addId, true);
+    state.queueContactId = null;
     render();
-    toast("Modelo adicionado às opções da fila.");
+    toast("Modelo em uso na fila.");
   }
   else if (action === "remove-template-from-queue") {
     var removeId = el.getAttribute("data-id");
-    var remainingIds = (state.data.queueTemplateIds || [])
+    var remainingIds = orderedQueueTemplates()
+      .map(function (t) { return t.id; })
       .filter(function (id) { return id !== removeId; });
     if (!remainingIds.length) {
       toast("Precisa ficar pelo menos um modelo na fila.");
@@ -2489,9 +2519,11 @@ document.addEventListener("click", function (ev) {
       .then(function (res) {
         state.busy = false;
         if (res.error) { toast("Não consegui excluir: " + friendlyError(res.error)); render(); return; }
-        state.data.templates = state.data.templates.filter(function (x) { return x.id !== tid; });
-        state.data.queueTemplateIds = (state.data.queueTemplateIds || [])
+        var orderedBeforeDelete = orderedQueueTemplates()
+          .map(function (t) { return t.id; })
           .filter(function (id) { return id !== tid; });
+        state.data.templates = state.data.templates.filter(function (x) { return x.id !== tid; });
+        state.data.queueTemplateIds = orderedBeforeDelete;
         if (!state.data.queueTemplateIds.length && state.data.templates.length) {
           state.data.queueTemplateIds = [state.data.templates[0].id];
           persistTemplateInQueue(state.data.templates[0].id, true);
