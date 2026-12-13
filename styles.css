@@ -259,3 +259,63 @@ details.help p, details.help li { font-size: 0.92rem; color: var(--muted); }
   margin: 0.4rem 0 0.8rem; background: var(--surface-2);
 }
 .forgot-line { text-align: center; margin-top: 0.7rem; }
+
+/* Painel do gestor: mesmo layout no celular e no computador */
+.manager-sellers { display: grid; gap: 0.8rem; }
+.manager-seller {
+  border: 1px solid var(--line); border-radius: 12px;
+  padding: 0.85rem; background: var(--surface-2);
+}
+.manager-email { margin: 0.15rem 0 0.65rem; overflow-wrap: anywhere; }
+.manager-metrics {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.5rem;
+}
+@media (min-width: 560px) {
+  .manager-metrics { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+.manager-metrics > div {
+  background: var(--surface); border: 1px solid var(--line);
+  border-radius: 10px; padding: 0.5rem; text-align: center;
+}
+.manager-metrics b { display: block; font-size: 1.15rem; line-height: 1.2; }
+.manager-metrics span { display: block; color: var(--muted); font-size: 0.72rem; font-weight: 600; }
+.manager-fieldset {
+  border: 1px solid var(--line); border-radius: 12px;
+  padding: 0.4rem 0.85rem 0.65rem; margin: 0 0 0.9rem;
+}
+.manager-fieldset legend { font-size: 0.85rem; font-weight: 700; color: var(--muted); padding: 0 0.3rem; }
+.manager-duplicate {
+  border-top: 1px solid var(--line); padding: 0.75rem 0;
+}
+.manager-duplicate:last-child { padding-bottom: 0; }
+.manager-client {
+  display: grid; gap: 0.55rem; padding: 0.7rem 0;
+  border-bottom: 1px solid var(--line);
+}
+.manager-client:last-child { border-bottom: none; }
+.manager-client-info b, .manager-client-info span { display: block; overflow-wrap: anywhere; }
+.manager-transfer {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.5rem; align-items: center;
+}
+.manager-transfer select { min-width: 0; }
+.manager-delete { justify-self: start; }
+[data-action="manager-delete-duplicate"][data-confirm="1"] {
+  background: var(--danger-soft);
+}
+.impersonating-banner {
+  display: grid; gap: 0.65rem;
+  background: var(--warn-soft); color: var(--warn);
+}
+.impersonating-banner .btn { justify-self: start; }
+.manager-admin-actions {
+  display: grid; gap: 0.55rem; margin-top: 0.75rem;
+  padding-top: 0.75rem; border-top: 1px solid var(--line);
+}
+.manager-role-field { margin-bottom: 0; }
+.manager-admin-actions .btn { justify-self: start; }
+@media (min-width: 560px) {
+  .impersonating-banner { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+  .manager-admin-actions { grid-template-columns: minmax(0, 1fr) auto; align-items: end; }
+}

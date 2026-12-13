@@ -1,8 +1,9 @@
 "use strict";
 // ------------------------------------------------------------------
 // Fila de Mensagens — versão Supabase (Auth + banco de dados).
-// Login com e-mail e senha; clientes, modelos, envios e configurações
-// ficam no Supabase, separados por vendedor pelas regras RLS.
+// Login com e-mail/Google; clientes, modelos, envios e configurações
+// ficam no Supabase, separados por vendedor pelas regras RLS. O admin tem
+// uma aba Gestor para acompanhar a equipe e distribuir sem duplicar.
 // A URL e a chave pública ficam em supabase-config.js.
 // ------------------------------------------------------------------
 var STATUS_LABEL = {
@@ -56,7 +57,7 @@ function friendlyError(err) {
   var code = String((err && err.code) || "");
   var low = msg.toLowerCase();
   if (code === "23505" || low.indexOf("duplicate key") !== -1) {
-    return "Esse telefone já está na sua base.";
+    return "Esse telefone já está cadastrado na loja.";
   }
   if (code === "42501" || low.indexOf("permission denied") !== -1 || low.indexOf("row-level security") !== -1) {
     return "O banco recusou a operação (permissão/RLS). Confira se o SQL do schema foi rodado e se a API de dados está ativa no Supabase.";
@@ -293,8 +294,10 @@ function iso(ts) { return ts ? new Date(ts).toISOString() : null; }
 
 // ---------------- app state ----------------
 var state = {
-  user: null,          // {id, email} do Supabase Auth
-  profile: null,       // linha de profiles
+  user: null,          // {id, email} do Supabase Auth (sessão real)
+  profile: null,       // perfil efetivo aberto nas abas normais
+  ownProfile: null,    // perfil da conta logada (define o cargo real)
+  impersonating: false, // ADM dentro do perfil de outra pessoa
   data: null,          // {settings, templates, contacts, sends, activeTemplateId}
   loading: true,
   loadError: "",
@@ -313,6 +316,14 @@ var state = {
   notice: "",
   webviewWarnDismissed: false,
   busy: false,
+  manager: null,       // dados da equipe, carregados só para ADM/gestor
+  managerLoading: false,
+  managerError: "",
+  managerImportText: "",
+  managerAlready: false,
+  managerSelectedOwners: null, // null = todos selecionados
+  managerSearch: "",
+  managerResult: "",
 };
 var loadedUserId = null;
 var loadingUserId = null;
@@ -360,10 +371,20 @@ function displayName() {
     ? state.data.settings.sellerName.trim() : "";
   if (chosen) return chosen;
   if (state.profile && state.profile.username) return state.profile.username;
-  if (state.user && state.user.email) return state.user.email.split("@")[0];
+  if (state.profile && state.profile.email) return state.profile.email.split("@")[0];
+  if (!state.impersonating && state.user && state.user.email) return state.user.email.split("@")[0];
   return "Vendedor";
 }
-function activeTemplateKey() { return "fmsb:activeTemplate:" + (state.user ? state.user.id : "anon"); }
+function effectiveOwnerId() {
+  return state.profile ? state.profile.id : (state.user ? state.user.id : null);
+}
+function isImpersonating() {
+  return !!(state.impersonating && state.user && state.profile &&
+    state.profile.id !== state.user.id);
+}
+function activeTemplateKey() {
+  return "fmsb:activeTemplate:" + (effectiveOwnerId() || "anon");
+}
 function rememberActiveTemplate(id) {
   try { localStorage.setItem(activeTemplateKey(), id); } catch (e) {}
 }
@@ -374,7 +395,7 @@ function recalledActiveTemplate() {
 // ---------------- mapeamento banco <-> app ----------------
 function contactFromRow(r) {
   return {
-    id: r.id, name: r.name || "", phone: r.phone,
+    id: r.id, ownerId: r.owner_id, name: r.name || "", phone: r.phone,
     city: r.city || "", product: r.product || "",
     note: r.note || "", tag: r.tag || "",
     status: r.status, attempts: r.attempts || 0,
@@ -387,15 +408,19 @@ function templateFromRow(r) {
   return { id: r.id, name: r.name || "Novo modelo", body: r.body || "", createdAt: ms(r.created_at) };
 }
 function sendFromRow(r) {
-  return { id: r.id, clientId: r.client_id, templateId: r.template_id || null, sentAt: ms(r.sent_at) };
+  return { id: r.id, ownerId: r.owner_id, clientId: r.client_id, templateId: r.template_id || null, sentAt: ms(r.sent_at) };
 }
 
 // Busca todas as linhas paginando (o Supabase devolve no máximo 1000 por vez).
-function fetchAll(table, orderColumn, ascending) {
+function fetchAll(table, orderColumn, ascending, ownerId) {
   var pageSize = 1000;
   var all = [];
   function page(from) {
-    return sb.from(table).select("*")
+    var query = sb.from(table).select("*");
+    // Mesmo o admin só carrega a própria base nas abas normais. A equipe
+    // inteira é buscada separadamente, apenas na aba Gestor.
+    if (ownerId) query = query.eq("owner_id", ownerId);
+    return query
       .order(orderColumn, { ascending: ascending !== false })
       .range(from, from + pageSize - 1)
       .then(function (res) {
@@ -416,7 +441,10 @@ function ensureProfile(user) {
       // Conta criada antes do trigger existir: cria o profile agora.
       var username = String(user.email || "").split("@")[0];
       return sb.from("profiles")
-        .upsert({ id: user.id, username: username, seller_name: firstName(username.split(/[._-]/)[0]) },
+        .upsert({
+            id: user.id, username: username, email: user.email || "",
+            seller_name: firstName(username.split(/[._-]/)[0]),
+          },
           { onConflict: "id", ignoreDuplicates: true })
         .then(function (res2) {
           if (res2.error) throw res2.error;
@@ -429,7 +457,80 @@ function ensureProfile(user) {
     });
 }
 
+// Carrega as abas normais de um perfil. Para vendedor/gestor/crediário é o
+// próprio perfil; para o ADM pode ser o perfil de outra pessoa, sem trocar
+// a sessão Auth dele. Todas as operações usam effectiveOwnerId().
+function loadProfileData(profile, options) {
+  options = options || {};
+  state.profile = profile;
+  state.impersonating = !!(state.user && profile.id !== state.user.id);
+  state.loading = true;
+  state.loadError = "";
+  if (!options.keepTab) state.tab = options.tab || "fila";
+  state.editingClientId = null;
+  state.clientSearch = "";
+  state.clientFilter = "todos";
+  state.importText = "";
+  state.importAlready = false;
+  render();
+  return Promise.all([
+    fetchAll("clients", "queued_at", true, profile.id),
+    fetchAll("templates", "created_at", true, profile.id),
+    fetchAll("sends", "sent_at", false, profile.id),
+  ]).then(function (results) {
+    var contacts = results[0].map(contactFromRow);
+    var templates = results[1].map(templateFromRow);
+    var sends = results[2].map(sendFromRow);
+    function finish(templatesFinal) {
+      var remembered = recalledActiveTemplate();
+      var activeId = templatesFinal.some(function (t) { return t.id === remembered; })
+        ? remembered : (templatesFinal[0] && templatesFinal[0].id);
+      state.data = {
+        settings: {
+          storeName: profile.store_name || "",
+          sellerName: profile.seller_name || "",
+          goal: profile.goal || 200,
+        },
+        templates: templatesFinal,
+        contacts: contacts,
+        sends: sends,
+        activeTemplateId: activeId,
+      };
+      loadingUserId = null;
+      state.loading = false;
+      state.queueContactId = null;
+      state.queueMessage = null;
+      render();
+    }
+    if (templates.length) { finish(templates); return null; }
+    // Primeira entrada neste perfil: cria os modelos sugeridos para ele.
+    var rows = SUGGESTED_TEMPLATES.map(function (t) {
+      return { owner_id: profile.id, name: t.name, body: t.body };
+    });
+    return sb.from("templates").insert(rows).select("*")
+      .then(function (res) {
+        if (res.error) throw res.error;
+        finish((res.data || []).map(templateFromRow)
+          .sort(function (a, b) { return a.createdAt - b.createdAt; }));
+      });
+  }).catch(function (err) {
+    loadingUserId = null;
+    state.loading = false;
+    state.loadError = friendlyError(err);
+    render();
+  });
+}
+function reloadEffectiveData(options) {
+  if (!state.profile) return Promise.resolve();
+  options = options || {};
+  if (options.keepTab == null) options.keepTab = true;
+  return loadProfileData(state.profile, options);
+}
 function loadUserData(user, force) {
+  // Recarregar durante a sessão preserva o perfil aberto pelo ADM.
+  if (force && state.user && state.user.id === user.id && state.profile) {
+    return reloadEffectiveData({ keepTab: true });
+  }
   if (!force && (loadedUserId === user.id || loadingUserId === user.id)) return Promise.resolve();
   loadingUserId = user.id;
   state.user = { id: user.id, email: user.email || "" };
@@ -438,51 +539,9 @@ function loadUserData(user, force) {
   render();
   return ensureProfile(user)
     .then(function (profile) {
-      state.profile = profile;
-      return Promise.all([
-        fetchAll("clients", "queued_at", true),
-        fetchAll("templates", "created_at", true),
-        fetchAll("sends", "sent_at", false),
-      ]);
-    })
-    .then(function (results) {
-      var contacts = results[0].map(contactFromRow);
-      var templates = results[1].map(templateFromRow);
-      var sends = results[2].map(sendFromRow);
-      function finish(templatesFinal) {
-        var remembered = recalledActiveTemplate();
-        var activeId = templatesFinal.some(function (t) { return t.id === remembered; })
-          ? remembered : (templatesFinal[0] && templatesFinal[0].id);
-        state.data = {
-          settings: {
-            storeName: state.profile.store_name || "",
-            sellerName: state.profile.seller_name || "",
-            goal: state.profile.goal || 200,
-          },
-          templates: templatesFinal,
-          contacts: contacts,
-          sends: sends,
-          activeTemplateId: activeId,
-        };
-        loadedUserId = user.id;
-        loadingUserId = null;
-        state.loading = false;
-        state.tab = state.tab || "fila";
-        state.queueContactId = null;
-        state.queueMessage = null;
-        render();
-      }
-      if (templates.length) { finish(templates); return null; }
-      // Primeira entrada: cria os modelos sugeridos no banco.
-      var rows = SUGGESTED_TEMPLATES.map(function (t) {
-        return { owner_id: user.id, name: t.name, body: t.body };
-      });
-      return sb.from("templates").insert(rows).select("*")
-        .then(function (res) {
-          if (res.error) throw res.error;
-          finish((res.data || []).map(templateFromRow)
-            .sort(function (a, b) { return a.createdAt - b.createdAt; }));
-        });
+      state.ownProfile = profile;
+      loadedUserId = user.id;
+      return loadProfileData(profile, { tab: state.tab === "gestor" ? "gestor" : "fila" });
     })
     .catch(function (err) {
       loadingUserId = null;
@@ -504,7 +563,17 @@ function handleSession(session) {
   } else {
     state.user = null;
     state.profile = null;
+    state.ownProfile = null;
+    state.impersonating = false;
     state.data = null;
+    state.manager = null;
+    state.managerLoading = false;
+    state.managerError = "";
+    state.managerImportText = "";
+    state.managerSelectedOwners = null;
+    state.managerSearch = "";
+    state.managerResult = "";
+    if (state.tab === "gestor") state.tab = "fila";
     loadedUserId = null;
     loadingUserId = null;
     state.loading = false;
@@ -641,12 +710,346 @@ function renderAuth() {
   });
 }
 
+
+// ---------------- painel do gestor ----------------
+var ROLE_LABEL = {
+  admin: "ADM",
+  gestor: "Gestor",
+  vendedor: "Vendedor",
+  crediario: "Crediário",
+};
+function ownRole() {
+  return state.ownProfile ? state.ownProfile.role : null;
+}
+function isAdmin() {
+  return ownRole() === "admin";
+}
+function canManager() {
+  return ownRole() === "admin" || ownRole() === "gestor";
+}
+function roleLabel(role) {
+  return ROLE_LABEL[role] || "Vendedor";
+}
+function profileDisplayName(profile) {
+  if (!profile) return "Vendedor";
+  return (profile.seller_name || "").trim() || profile.username ||
+    String(profile.email || "").split("@")[0] || "Vendedor";
+}
+function managerSelectedIds() {
+  if (!state.manager) return [];
+  var all = state.manager.profiles.map(function (p) { return p.id; });
+  if (!state.managerSelectedOwners) return all;
+  return all.filter(function (id) { return state.managerSelectedOwners[id]; });
+}
+function loadManager(force) {
+  if (!canManager() || state.managerLoading) return Promise.resolve();
+  if (state.manager && !force) return Promise.resolve();
+  state.managerLoading = true;
+  state.managerError = "";
+  if (state.tab === "gestor") render();
+  return Promise.all([
+    fetchAll("profiles", "created_at", true),
+    fetchAll("clients", "queued_at", true),
+    fetchAll("sends", "sent_at", false),
+  ]).then(function (results) {
+    var profiles = results[0].slice().sort(function (a, b) {
+      return String(a.created_at || "").localeCompare(String(b.created_at || ""));
+    });
+    var clients = results[1].map(contactFromRow);
+    var sends = results[2].map(sendFromRow);
+    state.manager = { profiles: profiles, clients: clients, sends: sends };
+    state.managerLoading = false;
+    // Mantém as abas normais sincronizadas com o perfil efetivo aberto
+    // (o próprio, ou o perfil em que o ADM entrou).
+    if (state.data && effectiveOwnerId()) {
+      state.data.contacts = clients.filter(function (c) { return c.ownerId === effectiveOwnerId(); });
+      state.data.sends = sends.filter(function (send) { return send.ownerId === effectiveOwnerId(); });
+      state.queueContactId = null;
+      state.queueMessage = null;
+    }
+    if (state.tab === "gestor") render();
+  }).catch(function (err) {
+    state.managerLoading = false;
+    state.managerError = friendlyError(err);
+    if (state.tab === "gestor") render();
+  });
+}
+function managerStatsFor(profile) {
+  var contacts = state.manager.clients.filter(function (c) { return c.ownerId === profile.id; });
+  var sends = state.manager.sends.filter(function (send) { return send.ownerId === profile.id; });
+  var stats = computeStats(contacts, sends);
+  stats.conversion = stats.contactedMonth
+    ? Math.round((stats.purchases / stats.contactedMonth) * 1000) / 10
+    : null;
+  return stats;
+}
+function managerDuplicateGroups() {
+  var byPhone = {};
+  state.manager.clients.forEach(function (c) {
+    if (!byPhone[c.phone]) byPhone[c.phone] = [];
+    byPhone[c.phone].push(c);
+  });
+  return Object.keys(byPhone)
+    .filter(function (phone) { return byPhone[phone].length > 1; })
+    .sort()
+    .map(function (phone) { return { phone: phone, clients: byPhone[phone] }; });
+}
+function managerProfileById(id) {
+  if (!state.manager) return null;
+  return state.manager.profiles.filter(function (p) { return p.id === id; })[0] || null;
+}
+function managerTransferControls(client) {
+  var html = '<div class="manager-transfer">';
+  html += '<select data-manager-target="' + esc(client.id) + '" aria-label="Transferir ' +
+    esc(client.name || formatPhone(client.phone)) + ' para">';
+  state.manager.profiles.forEach(function (profile) {
+    html += '<option value="' + esc(profile.id) + '"' +
+      (profile.id === client.ownerId ? " selected" : "") + ">" +
+      esc(profileDisplayName(profile)) + "</option>";
+  });
+  html += "</select>";
+  html += '<button class="btn" data-action="manager-transfer" data-id="' + esc(client.id) + '">Transferir</button>';
+  html += "</div>";
+  return html;
+}
+function managerClientRow(client, allowDelete) {
+  var owner = managerProfileById(client.ownerId);
+  var html = '<div class="manager-client">';
+  html += '<div class="manager-client-info"><b>' + esc(client.name || "Sem nome") + "</b>";
+  html += '<span class="small muted">' + esc(formatPhone(client.phone)) +
+    " · " + esc(STATUS_LABEL[client.status] || client.status) +
+    " · com " + esc(profileDisplayName(owner)) +
+    (client.city ? " · " + esc(client.city) : "") +
+    (client.tag ? " · " + esc(client.tag) : "") + "</span></div>";
+  html += managerTransferControls(client);
+  if (allowDelete) {
+    html += '<button class="btn btn-danger manager-delete" data-action="manager-delete-duplicate" data-id="' +
+      esc(client.id) + '">Excluir esta cópia</button>';
+  }
+  html += "</div>";
+  return html;
+}
+function managerImportPreviewHtml() {
+  if (!state.managerImportText.trim() || !state.manager) return "";
+  var rows = parseList(state.managerImportText);
+  var existing = {};
+  state.manager.clients.forEach(function (c) { existing[c.phone] = true; });
+  var p = previewImport(rows, existing);
+  var selected = managerSelectedIds().length;
+  var html = '<div class="notice info import-preview">';
+  html += "<b>" + p.valid + "</b> novo(s) para distribuir";
+  if (selected > 1) html += " em rodízio entre " + selected + " pessoas";
+  else if (selected === 1) html += " para a pessoa selecionada";
+  if (p.dupBase) html += " · " + p.dupBase + " já está(ão) na loja e será(ão) pulado(s)";
+  if (p.dupList) html += " · " + p.dupList + " repetido(s) na lista";
+  if (p.invalid.length) html += " · " + p.invalid.length + " inválido(s)";
+  html += "</div>";
+  return html;
+}
+function viewManager() {
+  if (!canManager()) {
+    return '<section class="card empty"><p><b>Área do gestor.</b></p>' +
+      '<p>Seu cargo é ' + esc(roleLabel(ownRole())) +
+      ', então você vê somente a sua base.</p></section>';
+  }
+  if (state.managerLoading && !state.manager) {
+    return '<section class="card loading-box"><div class="spinner"></div>' +
+      "<p>Carregando dados da equipe…</p></section>";
+  }
+  if (state.managerError && !state.manager) {
+    return '<section class="card"><h2>Gestor</h2>' +
+      '<div class="notice error">' + esc(state.managerError) + "</div>" +
+      '<p class="small muted">Confira se o arquivo <b>supabase-gestor.sql</b> foi rodado no SQL Editor antes de subir esta versão.</p>' +
+      '<button class="btn btn-primary" data-action="manager-refresh">Tentar de novo</button></section>';
+  }
+  if (!state.manager) {
+    return '<section class="card loading-box"><div class="spinner"></div>' +
+      "<p>Preparando o painel do gestor…</p></section>";
+  }
+
+  var profiles = state.manager.profiles;
+  var selectedIds = managerSelectedIds();
+  var html = '<section class="card">';
+  html += '<div class="row"><h2 class="grow">Equipe</h2>' +
+    '<button class="btn" data-action="manager-refresh"' +
+    (state.managerLoading ? " disabled" : "") + ">" +
+    (state.managerLoading ? "Atualizando…" : "Atualizar") + "</button></div>";
+  html += '<p class="small muted">Números de cada pessoa da equipe (ADM, Gestor, Vendedor e Crediário). Conversão = compras do mês ÷ contatados no mês.' +
+    (isAdmin() ? " Como ADM, você pode mudar cargos e entrar em qualquer perfil." : " Como Gestor, você distribui e transfere clientes, mas não muda cargos nem entra em perfil alheio.") +
+    "</p>";
+  html += '<div class="manager-sellers">';
+  profiles.forEach(function (profile) {
+    var s = managerStatsFor(profile);
+    html += '<article class="manager-seller">';
+    html += '<div class="row"><b class="grow">' + esc(profileDisplayName(profile)) + "</b>" +
+      '<span class="chip' + (profile.role === "admin" || profile.role === "gestor" ? "" : " grey") + '">' +
+      esc(roleLabel(profile.role)) + "</span></div>";
+    if (profile.email) html += '<p class="small muted manager-email">' + esc(profile.email) + "</p>";
+    html += '<div class="manager-metrics">';
+    html += '<div><b>' + s.total + "</b><span>Base</span></div>";
+    html += '<div><b>' + s.queue + "</b><span>Na fila</span></div>";
+    html += '<div><b>' + s.sentToday + "</b><span>Enviados hoje</span></div>";
+    html += '<div><b>' + s.contactedMonth + "</b><span>Contatados no mês</span></div>";
+    html += '<div><b>' + s.replies + "</b><span>Respondeu</span></div>";
+    html += '<div><b>' + s.purchases + "</b><span>Comprou</span></div>";
+    html += '<div><b>' + (s.conversion === null ? "—" : String(s.conversion).replace(".", ",") + "%") +
+      "</b><span>Conversão</span></div>";
+    html += "</div>";
+    if (s.followups) {
+      html += '<p class="small muted">' + s.followups + " retorno(s) vencido(s) aguardando.</p>";
+    }
+    if (isAdmin()) {
+      html += '<div class="manager-admin-actions">';
+      if (profile.role === "admin") {
+        html += '<p class="small muted">ADM máximo do projeto. Este cargo não pode ser alterado pelo app.</p>';
+      } else {
+        html += '<label class="field manager-role-field"><span>Cargo</span>' +
+          '<select data-manager-role="' + esc(profile.id) + '" aria-label="Cargo de ' +
+          esc(profileDisplayName(profile)) + '">' +
+          ["gestor", "vendedor", "crediario"].map(function (role) {
+            return '<option value="' + role + '"' +
+              (profile.role === role ? " selected" : "") + ">" +
+              esc(roleLabel(role)) + "</option>";
+          }).join("") + "</select></label>";
+      }
+      if (profile.id !== state.user.id) {
+        html += '<button class="btn" data-action="enter-profile" data-id="' +
+          esc(profile.id) + '">Entrar neste perfil</button>';
+      } else {
+        html += '<span class="chip grey">Seu perfil</span>';
+      }
+      html += "</div>";
+    }
+    html += "</article>";
+  });
+  html += "</div></section>";
+
+  html += '<section class="card"><h2>Importar e distribuir sem duplicar</h2>';
+  html += '<p class="small muted">Cole a lista ou envie CSV/TXT. Telefones que já estiverem com qualquer pessoa da equipe são pulados. Com várias pessoas marcadas, a distribuição é em rodízio, um cliente para cada uma; com uma só marcada, vai tudo para ela.</p>';
+  html += '<fieldset class="manager-fieldset"><legend>Quem recebe os clientes</legend>';
+  profiles.forEach(function (profile) {
+    var checked = selectedIds.indexOf(profile.id) !== -1;
+    html += '<label class="checkline"><input type="checkbox" data-manager-owner="' +
+      esc(profile.id) + '"' + (checked ? " checked" : "") + "><span><b>" +
+      esc(profileDisplayName(profile)) + "</b> (" +
+      esc(roleLabel(profile.role)) + ")</span></label>";
+  });
+  html += "</fieldset>";
+  html += '<label class="field"><span>Colar lista</span>' +
+    '<textarea id="manager-import-text" rows="8" placeholder="Maria Silva - (44) 99999-8888&#10;João Santos;44988887777">' +
+    esc(state.managerImportText) + "</textarea></label>";
+  html += '<label class="field"><span>…ou arquivo CSV / TXT</span>' +
+    '<input id="manager-import-file" type="file" accept=".csv,.txt,text/csv,text/plain" ' +
+    'aria-label="Arquivo CSV ou TXT para distribuir"></label>';
+  html += '<p class="small muted">Se o seletor de arquivo não abrir no aparelho, cole a lista no campo acima: o resultado é o mesmo.</p>';
+  html += '<label class="checkline"><input type="checkbox" id="manager-import-already"' +
+    (state.managerAlready ? " checked" : "") + ">" +
+    "<span>Esses clientes <b>já receberam mensagem este mês</b> (entram como contatados, fora da fila)</span></label>";
+  html += '<div id="manager-import-preview">' + managerImportPreviewHtml() + "</div>";
+  if (state.managerResult) {
+    html += '<div class="notice info">' + esc(state.managerResult) + "</div>";
+  }
+  html += '<button class="btn btn-primary import-button" data-action="manager-distribute">Distribuir clientes</button>';
+  html += "</section>";
+
+  var duplicates = managerDuplicateGroups();
+  html += '<section class="card"><h2>Telefones duplicados antigos (' + duplicates.length + ")</h2>";
+  if (!duplicates.length) {
+    html += '<p class="muted small">Nenhum telefone está repetido entre contas. Novas duplicações são bloqueadas na importação.</p>';
+  } else {
+    html += '<p class="small muted">Estes duplicados já existiam antes da proteção e não foram apagados automaticamente. Confira qual cópia deve ficar e exclua a outra, ou transfira uma cópia se ela estiver com a pessoa errada.</p>';
+    duplicates.slice(0, 100).forEach(function (group) {
+      html += '<div class="manager-duplicate"><b>' + esc(formatPhone(group.phone)) + "</b>";
+      group.clients.forEach(function (client) { html += managerClientRow(client, true); });
+      html += "</div>";
+    });
+    if (duplicates.length > 100) {
+      html += '<p class="small muted">Mostrando 100 de ' + duplicates.length + " telefones duplicados.</p>";
+    }
+  }
+  html += "</section>";
+
+  html += '<section class="card"><h2>Buscar e transferir cliente</h2>';
+  html += '<input id="manager-search" type="search" placeholder="Buscar por nome, telefone ou pessoa da equipe…" value="' +
+    esc(state.managerSearch) + '">';
+  var q = state.managerSearch.trim().toLowerCase();
+  var qDigits = q.replace(/\D/g, "");
+  var found = !q ? [] : state.manager.clients.filter(function (c) {
+    var owner = managerProfileById(c.ownerId);
+    return (c.name || "").toLowerCase().indexOf(q) !== -1 ||
+      (qDigits && c.phone.indexOf(qDigits) !== -1) ||
+      profileDisplayName(owner).toLowerCase().indexOf(q) !== -1;
+  }).sort(function (a, b) { return (a.name || "").localeCompare(b.name || ""); });
+  if (q && !found.length) {
+    html += '<div class="empty"><p>Nenhum cliente da equipe encontrado.</p></div>';
+  } else if (found.length) {
+    found.slice(0, 100).forEach(function (client) { html += managerClientRow(client, false); });
+    if (found.length > 100) {
+      html += '<p class="small muted">Mostrando 100 de ' + found.length + ". Refine a busca.</p>";
+    }
+  } else {
+    html += '<p class="small muted">Digite para localizar um cliente em qualquer base e transferi-lo para outra pessoa da equipe.</p>';
+  }
+  html += "</section>";
+  return html;
+}
+function doManagerDistribute(btn) {
+  if (!canManager() || state.busy || !state.manager) return;
+  var ownerIds = managerSelectedIds();
+  if (!ownerIds.length) { toast("Selecione pelo menos uma pessoa para receber."); return; }
+  var rows = parseList(state.managerImportText);
+  if (!rows.length) { toast("Cole uma lista ou escolha um arquivo primeiro."); return; }
+  var payload = rows.map(function (row) {
+    return {
+      name: row.name || "",
+      phone: normalizePhone(row.phone) || row.phone || "",
+      city: row.city || "",
+      product: row.product || "",
+      note: row.note || "",
+      tag: row.tag || "Distribuição do gestor",
+    };
+  });
+  state.busy = true;
+  if (btn) { btn.disabled = true; btn.textContent = "Distribuindo…"; }
+  sb.rpc("import_clients_distributed", {
+    p_rows: payload,
+    p_owner_ids: ownerIds,
+    p_already_contacted: state.managerAlready,
+    p_contacted_month: state.managerAlready ? monthKey(new Date()) : null,
+  }).then(function (res) {
+    if (res.error) throw res.error;
+    var result = res.data || {};
+    var perOwner = (result.per_owner || []).map(function (item) {
+      return profileDisplayName(managerProfileById(item.owner_id)) + ": " + item.inserted;
+    }).join(" · ");
+    var skipped = Number(result.skipped_existing || 0) +
+      Number(result.skipped_duplicate_list || 0) +
+      Number(result.skipped_invalid || 0);
+    state.managerResult =
+      Number(result.inserted || 0) + " cliente(s) distribuído(s)" +
+      (perOwner ? " (" + perOwner + ")" : "") +
+      ". Pulados: " + skipped +
+      " (" + Number(result.skipped_existing || 0) + " já na loja, " +
+      Number(result.skipped_duplicate_list || 0) + " repetidos na lista, " +
+      Number(result.skipped_invalid || 0) + " inválidos).";
+    state.managerImportText = "";
+    state.busy = false;
+    toast("Distribuição concluída.");
+    return loadManager(true);
+  }).catch(function (err) {
+    state.busy = false;
+    toast("Não consegui distribuir: " + friendlyError(err));
+    render();
+  });
+}
+
 // ---------------- app shell ----------------
 var NAV = [
   { id: "fila", label: "Fila", icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg>' },
   { id: "clientes", label: "Clientes", icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.2 3.4-5 6.5-5s5.7 1.8 6.5 5M16 4.6a3.5 3.5 0 0 1 0 6.8M17.5 15.3c2 .6 3.5 2.2 4 4.7"/></svg>' },
   { id: "importar", label: "Importar", icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0 4.5-4.5M12 15 7.5 10.5M4 19h16"/></svg>' },
   { id: "modelos", label: "Modelos", icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8 8 0 0 1-8 8H4l-1 1V12a8 8 0 0 1 8-8h2a8 8 0 0 1 8 8z"/></svg>' },
+  { id: "gestor", label: "Gestor", icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>' },
   { id: "ajustes", label: "Ajustes", icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1"/></svg>' },
 ];
 
@@ -691,12 +1094,19 @@ function render() {
   html += '<span class="spacer"></span>';
   html += '<button class="btn logout-button" data-action="logout">Sair</button>';
   html += "</div></header>";
+  if (state.tab === "gestor" && !canManager()) state.tab = "fila";
   html += '<nav class="mainnav"><div class="inner">';
-  NAV.forEach(function (n) {
+  NAV.filter(function (n) { return n.id !== "gestor" || canManager(); }).forEach(function (n) {
     html += '<button data-action="tab" data-tab="' + n.id + '" class="' + (state.tab === n.id ? "active" : "") + '">' + n.icon + "<span>" + n.label + "</span></button>";
   });
   html += "</div></nav>";
   html += '<main class="wrap">';
+  if (isImpersonating()) {
+    html += '<div class="notice impersonating-banner"><div><b>Você está dentro do perfil de ' +
+      esc(displayName()) + " (" + esc(roleLabel(state.profile.role)) + ").</b><br>" +
+      '<span class="small">Fila, clientes, importação, modelos, ajustes, backup e exclusões valem para este perfil. Sua sessão continua sendo a do ADM.</span></div>' +
+      '<button class="btn" data-action="exit-profile">Voltar ao meu perfil</button></div>';
+  }
   if (inAppBrowser() && !state.webviewWarnDismissed) {
     html += '<div class="notice"><b>Atenção:</b> você abriu o app dentro de outro aplicativo (ex.: WhatsApp). ' +
       "Os dados ficam na nuvem e não somem, mas o login pode não ficar salvo nesse modo. Toque no menu (⋮ ou ⋯), escolha " +
@@ -708,6 +1118,7 @@ function render() {
   else if (state.tab === "clientes") html += viewClients();
   else if (state.tab === "importar") html += viewImport();
   else if (state.tab === "modelos") html += viewTemplates();
+  else if (state.tab === "gestor") html += viewManager();
   else if (state.tab === "ajustes") html += viewSettings();
   html += "</main>";
   document.getElementById("app").innerHTML = html;
@@ -868,7 +1279,7 @@ function markStatus(contact, status) {
       if (status !== "enviado") return null;
       var tpl = activeTemplate();
       return sb.from("sends")
-        .insert({ owner_id: state.user.id, client_id: contact.id, template_id: tpl ? tpl.id : null })
+        .insert({ owner_id: contact.ownerId || effectiveOwnerId(), client_id: contact.id, template_id: tpl ? tpl.id : null })
         .select("*").single()
         .then(function (res2) {
           if (res2.error) {
@@ -977,7 +1388,7 @@ function contactsVCard(contacts) {
 function viewImport() {
   var html = '<section class="card">';
   html += "<h2>Importar clientes</h2>";
-  html += '<p class="muted small">Cole a lista (nome e telefone, um por linha) ou envie um arquivo CSV do sistema da loja. Telefones fixos, sem DDD e duplicados são descartados automaticamente.</p>';
+  html += '<p class="muted small">Cole a lista (nome e telefone, um por linha) ou envie um arquivo CSV do sistema da loja. Telefones fixos, sem DDD, duplicados e números que já estejam com outra pessoa da equipe são pulados automaticamente.</p>';
   html += '<label class="field"><span>Colar lista</span>' +
     '<textarea id="import-text" rows="8" placeholder="Maria Silva - (44) 99999-8888&#10;João Santos;44988887777&#10;Ana Paula, (44) 97777-6666">' + esc(state.importText) + "</textarea></label>";
   html += '<label class="field"><span>…ou arquivo CSV / TXT</span>' +
@@ -985,7 +1396,9 @@ function viewImport() {
   html += '<label class="checkline"><input type="checkbox" id="import-already"' + (state.importAlready ? " checked" : "") + ">" +
     "<span>Esses clientes <b>já receberam mensagem este mês</b> (entram como contatados, fora da fila)</span></label>";
   html += '<div id="import-preview">' + importPreviewHtml() + "</div>";
-  html += '<button class="btn btn-primary import-button" data-action="do-import">Importar para minha base</button>';
+  html += '<button class="btn btn-primary import-button" data-action="do-import">' +
+    (isImpersonating() ? "Importar para a base de " + esc(displayName()) : "Importar para minha base") +
+    "</button>";
   html += "</section>";
   html += '<section class="card"><h2>Adicionar um cliente</h2>';
   html += '<form id="add-one-form">';
@@ -1001,8 +1414,9 @@ function importPreviewHtml() {
   state.data.contacts.forEach(function (c) { existing[c.phone] = true; });
   var p = previewImport(rows, existing);
   var html = '<div class="notice info import-preview">';
-  html += "<b>" + p.valid + "</b> novo(s) para importar";
-  if (p.dupBase) html += " · " + p.dupBase + " já está(ão) na sua base";
+  html += "<b>" + p.valid + "</b> novo(s) nesta base para conferir";
+  html += " · telefone de outra pessoa da equipe também é pulado na importação";
+  if (p.dupBase) html += " · " + p.dupBase + " já está(ão) nesta base";
   if (p.dupList) html += " · " + p.dupList + " repetido(s) na lista";
   if (p.invalid.length) {
     html += " · " + p.invalid.length + " descartado(s) (fixo, sem DDD ou inválido)";
@@ -1014,72 +1428,90 @@ function importPreviewHtml() {
   html += "</div>";
   return html;
 }
+
+// Consulta no banco se os telefones já existem em qualquer conta da loja.
+// A RPC devolve só telefone + se é do próprio usuário, sem revelar dono,
+// nome ou outros dados de clientes de outro vendedor.
+function existingPhones(phones, ownerId) {
+  ownerId = ownerId || effectiveOwnerId();
+  var unique = [];
+  var seen = {};
+  (phones || []).forEach(function (phone) {
+    if (phone && !seen[phone]) { seen[phone] = true; unique.push(phone); }
+  });
+  if (!unique.length) return Promise.resolve({});
+  var found = {};
+  var batches = [];
+  for (var i = 0; i < unique.length; i += 1000) batches.push(unique.slice(i, i + 1000));
+  return batches.reduce(function (chain, batch) {
+    return chain.then(function () {
+      return sb.rpc("existing_phones_for_owner", { p_phones: batch, p_owner_id: ownerId }).then(function (res) {
+        if (res.error) throw res.error;
+        (res.data || []).forEach(function (row) {
+          found[row.phone] = { mine: !!row.mine };
+        });
+      });
+    });
+  }, Promise.resolve()).then(function () { return found; });
+}
 function doImport(btn) {
   if (state.busy) return;
   var rows = parseList(state.importText);
   if (!rows.length) { toast("Cole uma lista ou escolha um arquivo primeiro."); return; }
-  var existing = {};
-  state.data.contacts.forEach(function (c) { existing[c.phone] = true; });
-  var now = Date.now();
-  var toInsert = [];
-  rows.forEach(function (row, i) {
+  var seen = {};
+  var payload = [];
+  var invalid = 0;
+  var duplicateList = 0;
+  rows.forEach(function (row) {
     var phone = normalizePhone(row.phone);
-    if (!phone || existing[phone]) return;
-    existing[phone] = true;
-    var rec = {
-      owner_id: state.user.id,
+    if (!phone) { invalid++; return; }
+    if (seen[phone]) { duplicateList++; return; }
+    seen[phone] = true;
+    payload.push({
       name: row.name || "", phone: phone,
       city: row.city || "", product: row.product || "",
       note: row.note || "", tag: row.tag || "",
-      status: "pendente", attempts: 0,
-      queued_at: iso(now + i), status_at: iso(now),
-      contacted_month: null,
-    };
-    if (state.importAlready) {
-      rec.status = "enviado";
-      rec.attempts = 1;
-      rec.contacted_month = monthKey(new Date());
-    }
-    toInsert.push(rec);
+    });
   });
-  if (!toInsert.length) {
-    state.notice = "Nenhum cliente novo: todos já estavam na base ou eram inválidos.";
+  if (!payload.length) {
+    state.notice = "Nenhum cliente novo: todos eram inválidos ou repetidos na lista.";
     state.tab = "clientes";
     render();
     return;
   }
   state.busy = true;
-  if (btn) { btn.disabled = true; btn.textContent = "Importando " + toInsert.length + " cliente(s)…"; }
-  var inserted = [];
-  var batches = [];
-  for (var i = 0; i < toInsert.length; i += 500) batches.push(toInsert.slice(i, i + 500));
-  batches.reduce(function (chain, batch) {
-    return chain.then(function () {
-      return sb.from("clients")
-        .upsert(batch, { onConflict: "owner_id,phone", ignoreDuplicates: true })
-        .select("*")
-        .then(function (res) {
-          if (res.error) throw res.error;
-          inserted = inserted.concat((res.data || []).map(contactFromRow));
-        });
-    });
-  }, Promise.resolve())
-    .then(function () {
-      state.busy = false;
-      state.data.contacts = state.data.contacts.concat(inserted);
-      state.importText = "";
-      state.notice = inserted.length
-        ? inserted.length + " cliente(s) importado(s) para a base de " + displayName() + "."
-        : "Nenhum cliente novo: todos já estavam na base ou eram inválidos.";
-      state.tab = inserted.length && !state.importAlready ? "fila" : "clientes";
-      state.queueContactId = null;
-      render();
-    })
-    .catch(function (err) {
-      state.busy = false;
-      toast("Não consegui importar: " + friendlyError(err));
-      render(); // mantém o texto colado para tentar de novo
-    });
+  if (btn) { btn.disabled = true; btn.textContent = "Importando " + payload.length + " cliente(s)…"; }
+  // A mesma RPC da distribuição garante, no banco, que telefone de outro
+  // vendedor seja pulado sem revelar de quem ele é.
+  sb.rpc("import_clients_distributed", {
+    p_rows: payload,
+    p_owner_ids: [effectiveOwnerId()],
+    p_already_contacted: state.importAlready,
+    p_contacted_month: state.importAlready ? monthKey(new Date()) : null,
+  }).then(function (res) {
+    if (res.error) throw res.error;
+    var result = res.data || {};
+    var inserted = Number(result.inserted || 0);
+    var skippedExisting = Number(result.skipped_existing || 0);
+    var skipped = skippedExisting + duplicateList + invalid +
+      Number(result.skipped_duplicate_list || 0) + Number(result.skipped_invalid || 0);
+    state.importText = "";
+    state.notice = inserted
+      ? inserted + " cliente(s) importado(s) para a base de " + displayName() +
+        (skipped ? ". " + skipped + " pulado(s), incluindo " + skippedExisting +
+          " que já estava(m) cadastrado(s) na loja." : ".")
+      : "Nenhum cliente novo: " + skippedExisting +
+        " já estava(m) cadastrado(s) na loja e os demais eram repetidos ou inválidos.";
+    state.tab = inserted && !state.importAlready ? "fila" : "clientes";
+    state.queueContactId = null;
+    state.queueMessage = null;
+    // Recarrega a própria base para refletir exatamente o que o banco aceitou.
+    return loadUserData(state.user, true).then(function () { state.busy = false; });
+  }).catch(function (err) {
+    state.busy = false;
+    toast("Não consegui importar: " + friendlyError(err));
+    render(); // mantém o texto colado para tentar de novo
+  });
 }
 
 // ---------------- templates tab ----------------
@@ -1132,28 +1564,47 @@ function viewSettings() {
   html += '<label class="field"><span>Seu nome (variável {vendedor})</span><input id="set-seller" value="' + esc(st.sellerName) + '" placeholder="Ex.: Alex"></label>';
   html += '<label class="field"><span>Nome da loja (variável {loja})</span><input id="set-store" value="' + esc(st.storeName) + '" placeholder="Ex.: Valdar Móveis"></label>';
   html += '<label class="field"><span>Meta de contatos por mês</span><input id="set-goal" type="number" min="1" max="100000" inputmode="numeric" value="' + esc(st.goal) + '"></label>';
-  html += '<p class="small muted">Salvo automaticamente na nuvem. Vale em qualquer aparelho em que você entrar com esta conta.</p></section>';
+  html += '<p class="small muted">Salvo automaticamente na nuvem para este perfil, em qualquer aparelho.</p></section>';
 
-  html += '<section class="card"><h2>Backup dos meus dados</h2>';
-  html += '<p class="small muted">Os dados já ficam na nuvem, mas exportar um backup de vez em quando continua sendo uma boa segurança. Importar um backup substitui clientes, modelos e histórico desta conta pelos dados do arquivo.</p>';
+  html += '<section class="card"><h2>Backup ' +
+    (impersonating ? "deste perfil" : "dos meus dados") + "</h2>";
+  html += '<p class="small muted">Os dados já ficam na nuvem, mas exportar um backup de vez em quando continua sendo uma boa segurança. Importar um backup substitui clientes, modelos e histórico ' +
+    (impersonating ? "deste perfil" : "desta conta") + " pelos dados do arquivo.</p>";
   html += '<div class="row"><button class="btn btn-primary grow" data-action="export-backup">Exportar backup (.json)</button></div>';
-  html += '<label class="field backup-field"><span>Importar backup (substitui os dados desta conta)</span>' +
+  html += '<label class="field backup-field"><span>Importar backup (substitui os dados deste perfil)</span>' +
     '<input id="backup-file" type="file" accept=".json,application/json" aria-label="Arquivo de backup em JSON"></label>';
   html += '<div id="backup-confirm"></div></section>';
 
-  html += '<section class="card"><h2>Senha da conta</h2>';
-  html += '<form id="change-pass-form">';
-  html += '<label class="field"><span>Senha atual</span><input name="current" type="password" autocomplete="current-password" required></label>';
-  html += '<label class="field"><span>Nova senha</span><input name="next" type="password" autocomplete="new-password" placeholder="Pelo menos 6 caracteres" required></label>';
-  html += '<button class="btn" type="submit">Trocar senha</button></form></section>';
+  if (!impersonating) {
+    html += '<section class="card"><h2>Senha da conta</h2>';
+    html += '<form id="change-pass-form">';
+    html += '<label class="field"><span>Senha atual</span><input name="current" type="password" autocomplete="current-password" required></label>';
+    html += '<label class="field"><span>Nova senha</span><input name="next" type="password" autocomplete="new-password" placeholder="Pelo menos 6 caracteres" required></label>';
+    html += '<button class="btn" type="submit">Trocar senha</button></form></section>';
+  } else {
+    html += '<section class="card"><h2>Senha da conta</h2>';
+    html += '<p class="small muted">Você está operando o perfil de outra pessoa como ADM. A troca de senha fica oculta aqui para não trocar a sua senha por engano; a senha desta pessoa só pode ser alterada por ela ou por recuperação de senha no Supabase.</p></section>';
+  }
 
-  html += '<section class="card"><h2>Excluir meus dados</h2>';
-  html += '<p class="small muted">Apaga todos os clientes, modelos e histórico da conta <b>' + esc(state.user.email) + "</b> no banco e sai do app. A conta continua existindo (dá para entrar de novo com a base vazia). Não tem como desfazer — exporte um backup antes se quiser guardar.</p>";
-  html += '<div id="delete-data-zone"><button class="btn btn-danger" data-action="delete-data-ask">Excluir meus dados…</button></div></section>';
+  html += '<section class="card"><h2>' +
+    (impersonating ? "Excluir dados deste perfil" : "Excluir meus dados") + "</h2>";
+  html += '<p class="small muted">Apaga todos os clientes, modelos e histórico ' +
+    (impersonating
+      ? "do perfil de <b>" + esc(displayName()) + "</b>"
+      : "da conta <b>" + esc(state.user.email) + "</b>") +
+    " no banco" +
+    (impersonating
+      ? ", sem apagar a conta de login da pessoa e sem sair da sua sessão de ADM"
+      : " e sai do app. A conta continua existindo (dá para entrar de novo com a base vazia)") +
+    ". Não tem como desfazer — exporte um backup antes se quiser guardar.</p>";
+  html += '<div id="delete-data-zone"><button class="btn btn-danger" data-action="delete-data-ask">' +
+    (impersonating ? "Excluir dados deste perfil…" : "Excluir meus dados…") +
+    "</button></div></section>";
 
   html += '<section class="card"><details class="help"><summary>Como funciona</summary>' +
     "<ul>" +
-    "<li>Cada conta é separada: clientes, fila, modelos, contador e meta são só seus, protegidos no banco.</li>" +
+     "<li>Cargos: ADM acessa e edita tudo e pode entrar em qualquer perfil; Gestor acompanha a equipe e distribui/transfere clientes; Vendedor e Crediário veem somente a própria base, fila, modelos, contador e meta.</li>" +
+    "<li>Um telefone já cadastrado com outra pessoa da equipe é pulado na importação, sem revelar de quem ele é.</li>" +
     "<li>Os dados ficam na nuvem: entre com o mesmo e-mail e senha em qualquer celular ou PC e a base está lá.</li>" +
     "<li>Na fila, abra o WhatsApp, envie e marque <b>Enviado</b>. Sem resposta, o cliente volta como retorno em 2 dias, depois em 5 dias.</li>" +
     "<li>Quem marcar <b>Não quer receber</b> sai da fila e não volta, mesmo se for importado de novo.</li>" +
@@ -1164,22 +1615,40 @@ function viewSettings() {
 var settingsSaveTimer = null;
 function scheduleSettingsSave() {
   clearTimeout(settingsSaveTimer);
+  var ownerId = effectiveOwnerId();
+  var st = {
+    sellerName: state.data.settings.sellerName,
+    storeName: state.data.settings.storeName,
+    goal: state.data.settings.goal,
+  };
   settingsSaveTimer = setTimeout(function () {
-    var st = state.data.settings;
     sb.from("profiles").update({
       seller_name: st.sellerName,
       store_name: st.storeName,
       goal: Math.max(1, Number(st.goal) || 200),
-    }).eq("id", state.user.id)
+    }).eq("id", ownerId)
       .then(function (res) {
-        if (res.error) toast("Não consegui salvar seus dados: " + friendlyError(res.error));
-        else if (state.profile) {
+        if (res.error) toast("Não consegui salvar os dados: " + friendlyError(res.error));
+        else if (state.profile && state.profile.id === ownerId) {
           state.profile.seller_name = st.sellerName;
           state.profile.store_name = st.storeName;
           state.profile.goal = st.goal;
+          if (state.ownProfile && state.ownProfile.id === state.profile.id) {
+            state.ownProfile.seller_name = st.sellerName;
+            state.ownProfile.store_name = st.storeName;
+            state.ownProfile.goal = st.goal;
+          }
+          if (state.manager) {
+            var mp = managerProfileById(ownerId);
+            if (mp) {
+              mp.seller_name = st.sellerName;
+              mp.store_name = st.storeName;
+              mp.goal = st.goal;
+            }
+          }
         }
       }, function (err) {
-        toast("Não consegui salvar seus dados: " + friendlyError(err));
+        toast("Não consegui salvar os dados: " + friendlyError(err));
       });
   }, 700);
 }
@@ -1189,7 +1658,7 @@ function exportBackup() {
   var payload = {
     app: "fila-de-mensagens",
     version: 2,
-    email: state.user.email,
+    email: state.profile.email || (isImpersonating() ? "" : state.user.email),
     username: displayName(),
     exportedAt: new Date().toISOString(),
     data: {
@@ -1212,7 +1681,7 @@ function importBackup(data, btn) {
   if (state.busy) return;
   state.busy = true;
   if (btn) { btn.disabled = true; btn.textContent = "Importando backup…"; }
-  var ownerId = state.user.id;
+  var ownerId = effectiveOwnerId();
   var templateIdMap = {}; // id no arquivo -> id novo no banco
   var clientIdMap = {};
   function batches(rows, size) {
@@ -1231,8 +1700,22 @@ function importBackup(data, btn) {
       });
     }, Promise.resolve()).then(function () { return inserted; });
   }
-  // 1) apaga o que existe (envios primeiro, por causa das referências)
-  sb.from("sends").delete().eq("owner_id", ownerId)
+  var backupPhones = (data.contacts || [])
+    .map(function (c) { return normalizePhone(c.phone); })
+    .filter(Boolean);
+  var skippedOtherSeller = 0;
+  // 0) confere telefones de outros vendedores ANTES de apagar qualquer dado.
+  existingPhones(backupPhones, ownerId)
+    .then(function (found) {
+      data.contacts = (data.contacts || []).filter(function (c) {
+        var phone = normalizePhone(c.phone);
+        var existing = phone && found[phone];
+        if (existing && !existing.mine) { skippedOtherSeller++; return false; }
+        return true;
+      });
+      // 1) apaga o que existe (envios primeiro, por causa das referências)
+      return sb.from("sends").delete().eq("owner_id", ownerId);
+    })
     .then(function (res) { if (res.error) throw res.error;
       return sb.from("clients").delete().eq("owner_id", ownerId); })
     .then(function (res) { if (res.error) throw res.error;
@@ -1316,7 +1799,10 @@ function importBackup(data, btn) {
     })
     .then(function (clientCount) {
       state.busy = false;
-      state.notice = "Backup importado: " + clientCount + " cliente(s) na base.";
+      state.notice = "Backup importado: " + clientCount + " cliente(s) na base." +
+        (skippedOtherSeller
+          ? " " + skippedOtherSeller + " telefone(s) foram pulados por já estarem com outra pessoa da equipe."
+          : "");
       state.tab = "fila";
       return loadUserData(state.user, true);
     })
@@ -1401,7 +1887,15 @@ function bindView() {
       state.busy = true;
       var btn = form.querySelector('button[type="submit"]');
       if (btn) { btn.disabled = true; btn.textContent = "Salvando…"; }
-      sb.from("clients").update(patch).eq("id", id)
+      var phoneCheck = phone === c.phone
+        ? Promise.resolve({})
+        : existingPhones([phone]);
+      phoneCheck.then(function (found) {
+        if (found[phone]) {
+          throw new Error("Esse telefone já está cadastrado na loja.");
+        }
+        return sb.from("clients").update(patch).eq("id", id);
+      })
         .then(function (res) {
           state.busy = false;
           if (res.error) { toast("Não consegui salvar: " + friendlyError(res.error)); render(); return; }
@@ -1449,12 +1943,16 @@ function bindView() {
     state.busy = true;
     var btn = addOne.querySelector('button[type="submit"]');
     if (btn) { btn.disabled = true; btn.textContent = "Adicionando…"; }
-    sb.from("clients").insert({
-      owner_id: state.user.id,
+    existingPhones([phone]).then(function (found) {
+      if (found[phone]) {
+        throw new Error("Esse telefone já está cadastrado na loja.");
+      }
+      return sb.from("clients").insert({
+      owner_id: effectiveOwnerId(),
       name: String(fd.get("name") || "").trim(),
-      phone: phone,
-    }).select("*").single()
-      .then(function (res) {
+        phone: phone,
+      }).select("*").single();
+    }).then(function (res) {
         state.busy = false;
         if (res.error) { toast("Não consegui adicionar: " + friendlyError(res.error)); render(); return; }
         state.data.contacts.push(contactFromRow(res.data));
@@ -1479,6 +1977,76 @@ function bindView() {
       var t = state.data.templates.filter(function (x) { return x.id === ta.getAttribute("data-tpl-body"); })[0];
       if (t) { t.body = ta.value; scheduleTemplateSave(t); }
     });
+  });
+
+  var managerText = document.getElementById("manager-import-text");
+  if (managerText) managerText.addEventListener("input", function () {
+    state.managerImportText = managerText.value;
+    state.managerResult = "";
+    var pv = document.getElementById("manager-import-preview");
+    if (pv) pv.innerHTML = managerImportPreviewHtml();
+  });
+  var managerAlready = document.getElementById("manager-import-already");
+  if (managerAlready) managerAlready.addEventListener("change", function () {
+    state.managerAlready = managerAlready.checked;
+  });
+  var managerFile = document.getElementById("manager-import-file");
+  if (managerFile) managerFile.addEventListener("change", function () {
+    var file = managerFile.files && managerFile.files[0];
+    if (!file) return;
+    file.text().then(function (text) {
+      state.managerImportText = text;
+      state.managerResult = "";
+      render();
+      toast("Arquivo carregado. Confira a prévia e toque em Distribuir clientes.");
+    }, function () { toast("Não consegui ler esse arquivo. Tente colar a lista."); });
+  });
+  document.querySelectorAll("[data-manager-owner]").forEach(function (checkbox) {
+    checkbox.addEventListener("change", function () {
+      if (!state.managerSelectedOwners) {
+        state.managerSelectedOwners = {};
+        state.manager.profiles.forEach(function (profile) {
+          state.managerSelectedOwners[profile.id] = true;
+        });
+      }
+      state.managerSelectedOwners[checkbox.getAttribute("data-manager-owner")] = checkbox.checked;
+      var pv = document.getElementById("manager-import-preview");
+      if (pv) pv.innerHTML = managerImportPreviewHtml();
+    });
+  });
+  document.querySelectorAll("[data-manager-role]").forEach(function (select) {
+    select.addEventListener("change", function () {
+      if (!isAdmin() || state.busy) { render(); return; }
+      var profileId = select.getAttribute("data-manager-role");
+      var profile = managerProfileById(profileId);
+      var newRole = select.value;
+      if (!profile || profile.role === "admin" || profile.role === newRole) { render(); return; }
+      state.busy = true;
+      select.disabled = true;
+      sb.rpc("set_profile_role", {
+        p_profile_id: profileId,
+        p_role: newRole,
+      }).then(function (res) {
+        if (res.error) throw res.error;
+        profile.role = newRole;
+        if (state.profile && state.profile.id === profileId) state.profile.role = newRole;
+        state.busy = false;
+        toast(profileDisplayName(profile) + " agora é " + roleLabel(newRole) + ".");
+        render();
+      }).catch(function (err) {
+        state.busy = false;
+        toast("Não consegui mudar o cargo: " + friendlyError(err));
+        render();
+      });
+    });
+  });
+  var managerSearch = document.getElementById("manager-search");
+  if (managerSearch) managerSearch.addEventListener("input", function () {
+    state.managerSearch = managerSearch.value;
+    var pos = managerSearch.selectionStart;
+    render();
+    var again = document.getElementById("manager-search");
+    if (again) { again.focus(); try { again.setSelectionRange(pos, pos); } catch (e) {} }
   });
   var seller = document.getElementById("set-seller");
   if (seller) seller.addEventListener("input", function () {
@@ -1511,7 +2079,7 @@ function bindView() {
       var zone = document.getElementById("backup-confirm");
       zone.innerHTML = '<div class="notice">Backup com <b>' + data.contacts.length + " cliente(s)</b>" +
         (parsed.username ? " de <b>" + esc(parsed.username) + "</b>" : "") +
-        ". Importar substitui os dados atuais desta conta no banco.</div>" +
+        ". Importar substitui os dados atuais deste perfil no banco.</div>" +
         '<div class="row"><button class="btn btn-primary" id="backup-do">Substituir pelos dados do backup</button>' +
         '<button class="btn" id="backup-cancel">Cancelar</button></div>';
       document.getElementById("backup-cancel").addEventListener("click", function () { zone.innerHTML = ""; });
@@ -1532,7 +2100,7 @@ function bindView() {
     var btn = changePass.querySelector('button[type="submit"]');
     if (btn) { btn.disabled = true; btn.textContent = "Trocando…"; }
     // Confirma a senha atual antes de trocar.
-    sb.auth.signInWithPassword({ email: state.user.email, password: current })
+    sb.auth.signInWithPassword({ email: state.profile.email || (isImpersonating() ? "" : state.user.email), password: current })
       .then(function (res) {
         if (res.error) throw new Error("Senha atual incorreta.");
         return sb.auth.updateUser({ password: next });
@@ -1594,7 +2162,8 @@ document.addEventListener("click", function (ev) {
   }
   else if (action === "retry-load") {
     state.loadError = "";
-    if (state.user) loadUserData(state.user, true);
+    if (state.profile) reloadEffectiveData({ keepTab: true });
+    else if (state.user) loadUserData(state.user, true);
   }
   else if (action === "logout") {
     state.notice = "";
@@ -1609,6 +2178,84 @@ document.addEventListener("click", function (ev) {
     state.notice = "";
     render();
     window.scrollTo(0, 0);
+    if (state.tab === "gestor") loadManager(false);
+  }
+  else if (action === "manager-refresh") {
+    state.managerError = "";
+    loadManager(true);
+  }
+  else if (action === "enter-profile") {
+    if (!isAdmin() || state.busy || !state.manager) return;
+    var targetProfile = managerProfileById(el.getAttribute("data-id"));
+    if (!targetProfile || targetProfile.id === state.user.id) return;
+    state.notice = "";
+    loadProfileData(targetProfile, { tab: "fila" });
+    window.scrollTo(0, 0);
+  }
+  else if (action === "exit-profile") {
+    if (!isAdmin() || state.busy || !state.ownProfile) return;
+    state.notice = "";
+    loadProfileData(state.ownProfile, { tab: "gestor" }).then(function () {
+      return loadManager(true);
+    });
+    window.scrollTo(0, 0);
+  }
+  else if (action === "manager-distribute") doManagerDistribute(el);
+  else if (action === "manager-transfer") {
+    if (!canManager() || state.busy || !state.manager) return;
+    var clientId = el.getAttribute("data-id");
+    var targetSelect = document.querySelector('[data-manager-target="' + clientId + '"]');
+    var client = state.manager.clients.filter(function (c) { return c.id === clientId; })[0];
+    var newOwnerId = targetSelect ? targetSelect.value : "";
+    if (!client || !newOwnerId) return;
+    if (client.ownerId === newOwnerId) {
+      toast("Esse cliente já está com " + profileDisplayName(managerProfileById(newOwnerId)) + ".");
+      return;
+    }
+    state.busy = true;
+    el.disabled = true;
+    el.textContent = "Transferindo…";
+    sb.rpc("transfer_client", {
+      p_client_id: clientId,
+      p_new_owner_id: newOwnerId,
+    }).then(function (res) {
+      if (res.error) throw res.error;
+      state.busy = false;
+      toast((client.name || formatPhone(client.phone)) + " transferido para " +
+        profileDisplayName(managerProfileById(newOwnerId)) + ".");
+      return loadManager(true);
+    }).catch(function (err) {
+      state.busy = false;
+      toast("Não consegui transferir: " + friendlyError(err));
+      render();
+    });
+  }
+  else if (action === "manager-delete-duplicate") {
+    if (!canManager() || state.busy || !state.manager) return;
+    var duplicateId = el.getAttribute("data-id");
+    var duplicate = state.manager.clients.filter(function (c) { return c.id === duplicateId; })[0];
+    if (!duplicate) return;
+    if (el.getAttribute("data-confirm") !== "1") {
+      el.setAttribute("data-confirm", "1");
+      el.textContent = "Confirmar exclusão desta cópia?";
+      setTimeout(function () { if (!state.busy && state.tab === "gestor") render(); }, 4000);
+      return;
+    }
+    state.busy = true;
+    el.disabled = true;
+    el.textContent = "Excluindo…";
+    sb.from("clients").delete().eq("id", duplicateId)
+      .then(function (res) {
+        if (res.error) throw res.error;
+        state.busy = false;
+        toast("Cópia duplicada excluída.");
+        return loadManager(true);
+      })
+      .catch(function (err) {
+        state.busy = false;
+        toast("Não consegui excluir: " + friendlyError(err));
+        render();
+      });
   }
   else if (action === "copy-message") copyText(state.queueMessage || "", "Mensagem copiada!");
   else if (action === "copy-number") {
@@ -1721,7 +2368,7 @@ document.addEventListener("click", function (ev) {
     el.disabled = true;
     el.textContent = "Criando…";
     sb.from("templates").insert({
-      owner_id: state.user.id,
+      owner_id: effectiveOwnerId(),
       name: "Novo modelo",
       body: "Oi, {primeiro_nome}! Aqui é {vendedor}, da {loja}. ",
     }).select("*").single()
@@ -1763,7 +2410,9 @@ document.addEventListener("click", function (ev) {
   else if (action === "export-backup") exportBackup();
   else if (action === "delete-data-ask") {
     var zone = document.getElementById("delete-data-zone");
-    zone.innerHTML = '<div class="notice error">Tem certeza? Isso apaga todos os clientes, modelos e histórico desta conta no banco, sem volta.</div>' +
+    zone.innerHTML = '<div class="notice error">Tem certeza? Isso apaga todos os clientes, modelos e histórico ' +
+      (isImpersonating() ? "deste perfil" : "desta conta") +
+      ' no banco, sem volta. A conta de login não é apagada.</div>' +
       '<div class="row"><button class="btn btn-danger" data-action="delete-data-do">Sim, excluir tudo</button>' +
       '<button class="btn" data-action="delete-data-cancel">Cancelar</button></div>';
   }
@@ -1773,7 +2422,8 @@ document.addEventListener("click", function (ev) {
     state.busy = true;
     el.disabled = true;
     el.textContent = "Excluindo…";
-    var ownerId = state.user.id;
+    var ownerId = effectiveOwnerId();
+    var wasImpersonating = isImpersonating();
     sb.from("sends").delete().eq("owner_id", ownerId)
       .then(function (res) { if (res.error) throw res.error;
         return sb.from("clients").delete().eq("owner_id", ownerId); })
@@ -1782,14 +2432,17 @@ document.addEventListener("click", function (ev) {
       .then(function (res) {
         if (res.error) throw res.error;
         state.busy = false;
-        toast("Dados excluídos.");
-        return sb.auth.signOut();
+        toast(wasImpersonating ? "Dados deste perfil excluídos." : "Dados excluídos.");
+        if (wasImpersonating) {
+          state.manager = null;
+          return reloadEffectiveData({ tab: "ajustes" });
+        }
+        return sb.auth.signOut().then(function () { handleSession(null); });
       })
-      .then(function () { handleSession(null); })
       .catch(function (err) {
         state.busy = false;
         toast("Não consegui excluir: " + friendlyError(err));
-        loadUserData(state.user, true);
+        reloadEffectiveData({ keepTab: true });
       });
   }
 });
