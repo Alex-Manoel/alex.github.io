@@ -13,43 +13,58 @@ qualquer celular ou PC e continuar de onde parou.
 - `styles.css` — visual
 - `app.js` — lógica e telas (fila, clientes, importar, modelos, gestor, ajustes)
 - `supabase-config.js` — URL do projeto e chave pública do Supabase
-- `supabase-gestor.sql` — migração do painel do gestor, para rodar no SQL Editor
 - `README.md` — este arquivo
 
 Não precisa instalar nada nem rodar build: é um site estático que usa a
 biblioteca oficial do Supabase via CDN.
 
-## Cargos e Painel do Gestor — ordem de instalação
+## Ordem de instalação
 
-Faça nesta ordem para não quebrar a importação durante a troca de versão:
+O banco Supabase atual já tem a migração do Gestor aplicada. Para publicar
+atualizações neste mesmo banco, publique os arquivos do site normalmente.
+A cópia histórica de `supabase-gestor.sql` está no commit `e6a2898` e fica
+fora dos arquivos publicados no GitHub Pages.
 
-1. No Supabase, abra **SQL Editor > New query**.
-2. Cole todo o conteúdo de `supabase-gestor.sql` e clique em **Run**. Ele
-   funciona tanto se a versão anterior do painel já tiver sido rodada quanto
-   direto do schema original, e não apaga dados.
-3. Confira o resultado no fim da execução: ele lista os perfis e seus cargos.
-   A **conta mais antiga já existente** vira o único `admin` (ADM máximo) —
-   no projeto atual, é a primeira conta criada, a do Alex. Se uma versão
-   anterior tiver deixado outros admins, eles são rebaixados para `gestor`.
-   As demais contas ficam como estão e novas contas nascem `vendedor`.
-4. Só depois substitua no repositório do GitHub Pages `index.html`,
-   `styles.css`, `app.js` e `README.md`. Mantenha o `supabase-config.js`
-   atual e adicione `supabase-gestor.sql` ao repositório apenas como
-   documentação da migração; ele não é carregado pelo site.
-5. Faça commit/push na branch publicada e espere 1–2 minutos. Esta versão usa
-   `styles.css?v=7` e `app.js?v=7` para evitar cache antigo. Se ainda aparecer
-   a versão anterior, recarregue com Ctrl+Shift+R no PC ou feche e abra a aba
-   no celular.
-6. Entre com a conta antiga do Alex e confira se aparece a aba **Gestor** e o
-   selo **ADM**. Entre com uma conta Vendedor/Crediário e confira se a aba
-   **não** aparece.
+### Banco novo
 
-A migração é idempotente e não apaga clientes, modelos, envios ou
-configurações. Se já existirem telefones repetidos entre contas, eles não são
-apagados automaticamente: aparecem em **Gestor > Telefones duplicados
-antigos** para conferir e excluir a cópia errada ou transferir um cliente.
-Da migração em diante, novas importações pulam telefones já cadastrados em
-qualquer conta.
+1. Obtenha o schema inicial de um backup ou do projeto Supabase original.
+   O arquivo inicial não está neste repositório. Execute-o primeiro no
+   **SQL Editor** para criar as tabelas `profiles`, `clients`, `templates` e
+   `sends`, o gatilho de cadastro e as políticas iniciais.
+2. Crie primeiro no **Authentication > Users** a conta que deve ser o ADM
+   máximo. Ela precisa existir antes da execução da migração de cargos.
+3. Siga os passos de **Banco sem a migração do Gestor** para aplicar a
+   migração e publicar.
+4. Se houver um backup JSON da antiga versão local, restaure-o em
+   **Ajustes > Importar backup** após entrar na conta que deve receber os dados.
+   Os perfis e dados que ficaram no navegador precisam ser migrados por cada
+   colaborador para sua conta no Supabase.
+
+### Banco sem a migração do Gestor
+
+1. Confira se o schema inicial já está aplicado e se a conta mais antiga em
+   **Authentication > Users** é a que deve ficar como ADM máximo. Se a
+   atribuição atual for intencionalmente diferente, revise o SQL antes de
+   executá-lo.
+2. Recupere o SQL com `git show e6a2898:supabase-gestor.sql`. Em
+   **SQL Editor > New query**, execute o conteúdo completo e confira os
+   cargos no resultado.
+   A cada execução, a conta mais antiga vira `admin` e os demais admins viram
+   `gestor`. Cadastros posteriores começam como `vendedor`.
+3. Para usar **Excluir conta** no painel do ADM, aplique também o SQL que
+   define `delete_profile_account(p_profile_id uuid)`, caso a função ainda
+   não exista no projeto. Esse SQL é separado e não está neste repositório.
+4. Configure `supabase-config.js` com a URL e a chave pública do projeto,
+   confira a **Site URL** no Supabase Auth e publique os arquivos do site na
+   branch do GitHub Pages após aplicar os SQLs necessários. Os arquivos SQL
+   são executados no Supabase pelo SQL Editor.
+5. Confira se o ADM vê a aba **Gestor** e o selo **ADM**. Com uma segunda
+   conta Vendedor ou Crediário, confirme que a aba fica oculta e que a conta
+   só acessa a própria base. Use o roteiro abaixo para testar a distribuição.
+
+A migração preserva clientes, modelos, envios e configurações. Telefones já
+repetidos continuam em **Gestor > Telefones duplicados antigos** para revisão.
+Novas importações pulam telefones cadastrados em qualquer conta.
 
 ### Cargos e permissões
 
@@ -114,25 +129,6 @@ recebe: várias pessoas dividem em rodízio; uma só recebe tudo.
 Se o seletor de arquivo CSV/TXT não abrir no celular ou no navegador
 interno de outro app, use o campo **Colar lista**: cole as mesmas linhas e
 toque em **Distribuir clientes**. O resultado é o mesmo.
-
-## Primeira instalação no GitHub Pages
-
-1. Rode primeiro o schema inicial das tabelas e, em seguida,
-   `supabase-gestor.sql`, ambos no SQL Editor.
-2. Suba `index.html`, `styles.css`, `app.js`, `supabase-config.js` e
-   `README.md` no repositório do GitHub Pages.
-3. Crie a primeira conta — ela será a conta mais antiga e, ao rodar a
-   migração de cargos, virará o ADM máximo. Ajuste nome/loja/meta em Ajustes.
-   Depois promova quem precisar para Gestor ou Crediário pelo painel.
-4. Se tinha dados na versão antiga que ficava no aparelho, exporte o backup
-   JSON lá e importe aqui em Ajustes > Importar backup. Telefones que já
-   estiverem com outro vendedor serão pulados.
-
-> Atenção: a versão antiga guardava os dados no navegador de cada pessoa.
-> Depois de subir a versão Supabase, quem abrir o site verá a tela de login;
-> os perfis locais antigos não aparecem aqui. Avise os colaboradores para
-> criarem a conta e, se tiverem base na versão antiga, importarem o backup
-> JSON.
 
 ## Onde trocar a URL e a chave do Supabase
 
