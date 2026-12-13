@@ -391,6 +391,24 @@ function rememberActiveTemplate(id) {
 function recalledActiveTemplate() {
   try { return localStorage.getItem(activeTemplateKey()); } catch (e) { return null; }
 }
+function queueTemplatesKey() {
+  return "fmsb:queueTemplates:" + (effectiveOwnerId() || "anon");
+}
+function rememberQueueTemplates(ids) {
+  try { localStorage.setItem(queueTemplatesKey(), JSON.stringify(ids || [])); } catch (e) {}
+}
+function recalledQueueTemplates() {
+  try {
+    var ids = JSON.parse(localStorage.getItem(queueTemplatesKey()) || "[]");
+    return Array.isArray(ids) ? ids : [];
+  } catch (e) { return []; }
+}
+function persistTemplateInQueue(id, inQueue) {
+  // Salva no banco quando a coluna in_queue existe. Se o SQL ainda não foi
+  // rodado, a seleção continua salva neste aparelho como reserva.
+  sb.from("templates").update({ in_queue: !!inQueue }).eq("id", id)
+    .then(function () {}, function () {});
+}
 
 // ---------------- mapeamento banco <-> app ----------------
 function contactFromRow(r) {
@@ -405,7 +423,11 @@ function contactFromRow(r) {
   };
 }
 function templateFromRow(r) {
-  return { id: r.id, name: r.name || "Novo modelo", body: r.body || "", createdAt: ms(r.created_at) };
+  return {
+    id: r.id, name: r.name || "Novo modelo", body: r.body || "",
+    createdAt: ms(r.created_at),
+    inQueue: typeof r.in_queue === "boolean" ? r.in_queue : null,
+  };
 }
 function sendFromRow(r) {
   return { id: r.id, ownerId: r.owner_id, clientId: r.client_id, templateId: r.template_id || null, sentAt: ms(r.sent_at) };
@@ -485,6 +507,22 @@ function loadProfileData(profile, options) {
       var remembered = recalledActiveTemplate();
       var activeId = templatesFinal.some(function (t) { return t.id === remembered; })
         ? remembered : (templatesFinal[0] && templatesFinal[0].id);
+      var validIds = {};
+      templatesFinal.forEach(function (t) { validIds[t.id] = true; });
+      var fromDatabase = templatesFinal
+        .filter(function (t) { return t.inQueue === true; })
+        .map(function (t) { return t.id; });
+      var fromDevice = recalledQueueTemplates().filter(function (id) { return validIds[id]; });
+      var queueTemplateIds = fromDatabase.length ? fromDatabase : fromDevice;
+      if (!queueTemplateIds.length && activeId) queueTemplateIds = [activeId];
+      if (queueTemplateIds.indexOf(activeId) < 0) activeId = queueTemplateIds[0];
+      rememberQueueTemplates(queueTemplateIds);
+      rememberActiveTemplate(activeId);
+      // Se a seleção veio do aparelho e a coluna já existe no banco,
+      // sincroniza para valer também nos outros aparelhos.
+      if (!fromDatabase.length && templatesFinal.some(function (t) { return t.inQueue !== null; })) {
+        queueTemplateIds.forEach(function (id) { persistTemplateInQueue(id, true); });
+      }
       state.data = {
         settings: {
           storeName: profile.store_name || "",
@@ -495,6 +533,7 @@ function loadProfileData(profile, options) {
         contacts: contacts,
         sends: sends,
         activeTemplateId: activeId,
+        queueTemplateIds: queueTemplateIds,
       };
       loadingUserId = null;
       state.loading = false;
@@ -1154,9 +1193,15 @@ function statsCard() {
   return html;
 }
 
+function queueTemplates() {
+  var ids = state.data.queueTemplateIds || [];
+  var selected = state.data.templates.filter(function (t) { return ids.indexOf(t.id) >= 0; });
+  return selected.length ? selected : state.data.templates.slice(0, 1);
+}
 function activeTemplate() {
-  var t = state.data.templates.filter(function (x) { return x.id === state.data.activeTemplateId; })[0];
-  return t || state.data.templates[0];
+  var selected = queueTemplates();
+  var t = selected.filter(function (x) { return x.id === state.data.activeTemplateId; })[0];
+  return t || selected[0] || state.data.templates[0];
 }
 function currentQueueContact() {
   var list = queueList(state.data.contacts);
@@ -1203,7 +1248,7 @@ function viewQueue() {
   if (contact.note) html += "<br>" + esc(contact.note);
   html += "</p>";
   html += '<label class="field"><span>Modelo de mensagem</span><select id="queue-template">';
-  state.data.templates.forEach(function (t) {
+  queueTemplates().forEach(function (t) {
     html += '<option value="' + esc(t.id) + '"' + (t.id === activeTemplate().id ? " selected" : "") + ">" + esc(t.name) + "</option>";
   });
   html += "</select></label>";
@@ -1528,12 +1573,15 @@ function doImport(btn) {
 function viewTemplates() {
   var html = '<section class="card">';
   html += "<h2>Modelos de mensagem</h2>";
-  html += '<p class="muted small">Toque numa variável para inserir no texto, bem onde está o cursor. Na fila, a variável é trocada pelos dados de cada cliente.</p>';
+  html += '<p class="muted small">Toque numa variável para inserir no texto, bem onde está o cursor. Só os modelos marcados para a fila aparecem na seleção da aba Fila, e sempre fica pelo menos um.</p>';
+  var selectedIds = queueTemplates().map(function (t) { return t.id; });
   state.data.templates.forEach(function (t) {
     var isActive = t.id === activeTemplate().id;
-    html += '<div class="tpl-item' + (isActive ? " active" : "") + '">';
+    var inQueue = selectedIds.indexOf(t.id) >= 0;
+    html += '<div class="tpl-item' + (inQueue ? " active" : "") + '">';
     html += '<div class="row"><input class="grow template-name" data-tpl-name="' + esc(t.id) + '" value="' + esc(t.name) + '" aria-label="Nome do modelo">';
-    if (isActive) html += '<span class="chip">Em uso na fila</span>';
+    if (isActive) html += '<span class="chip">Selecionado na fila</span>';
+    else if (inQueue) html += '<span class="chip">Na fila</span>';
     html += "</div>";
     html += '<div class="varbtns">';
     VARIABLES.forEach(function (v) {
@@ -1542,7 +1590,8 @@ function viewTemplates() {
     html += "</div>";
     html += '<textarea rows="4" data-tpl-body="' + esc(t.id) + '" aria-label="Texto do modelo ' + esc(t.name) + '">' + esc(t.body) + "</textarea>";
     html += '<div class="row space-top-sm">';
-    if (!isActive) html += '<button class="btn" data-action="use-template" data-id="' + esc(t.id) + '">Usar na fila</button>';
+    if (!inQueue) html += '<button class="btn" data-action="use-template" data-id="' + esc(t.id) + '">Usar na fila</button>';
+    else if (selectedIds.length > 1) html += '<button class="btn" data-action="remove-template-from-queue" data-id="' + esc(t.id) + '">Remover da fila</button>';
     html += '<button class="btn btn-danger" data-action="delete-template" data-id="' + esc(t.id) + '">Excluir modelo</button>';
     html += "</div></div>";
   });
@@ -1676,6 +1725,7 @@ function exportBackup() {
       settings: state.data.settings,
       templates: state.data.templates,
       activeTemplateId: state.data.activeTemplateId,
+      queueTemplateIds: state.data.queueTemplateIds || [],
       contacts: state.data.contacts,
       sends: state.data.sends,
     },
@@ -1749,6 +1799,17 @@ function importBackup(data, btn) {
       if (data.activeTemplateId && templateIdMap[data.activeTemplateId]) {
         rememberActiveTemplate(templateIdMap[data.activeTemplateId]);
       }
+      var importedQueueIds = (data.queueTemplateIds || [])
+        .map(function (id) { return templateIdMap[id]; })
+        .filter(Boolean);
+      if (!importedQueueIds.length && data.activeTemplateId && templateIdMap[data.activeTemplateId]) {
+        importedQueueIds = [templateIdMap[data.activeTemplateId]];
+      }
+      if (!importedQueueIds.length && insertedTemplates.length) {
+        importedQueueIds = [insertedTemplates[0].id];
+      }
+      rememberQueueTemplates(importedQueueIds);
+      importedQueueIds.forEach(function (id) { persistTemplateInQueue(id, true); });
       // 3) clientes (deduplicando por telefone)
       var seen = {};
       var clientRows = [];
@@ -2367,11 +2428,34 @@ document.addEventListener("click", function (ev) {
     if (ta) insertAtCursor(ta, el.getAttribute("data-var"));
   }
   else if (action === "use-template") {
-    state.data.activeTemplateId = el.getAttribute("data-id");
-    rememberActiveTemplate(state.data.activeTemplateId);
-    state.queueContactId = null;
+    var addId = el.getAttribute("data-id");
+    if (!state.data.queueTemplateIds) state.data.queueTemplateIds = [];
+    if (state.data.queueTemplateIds.indexOf(addId) < 0) {
+      state.data.queueTemplateIds.push(addId);
+    }
+    rememberQueueTemplates(state.data.queueTemplateIds);
+    persistTemplateInQueue(addId, true);
     render();
-    toast("Modelo em uso na fila.");
+    toast("Modelo adicionado às opções da fila.");
+  }
+  else if (action === "remove-template-from-queue") {
+    var removeId = el.getAttribute("data-id");
+    var remainingIds = (state.data.queueTemplateIds || [])
+      .filter(function (id) { return id !== removeId; });
+    if (!remainingIds.length) {
+      toast("Precisa ficar pelo menos um modelo na fila.");
+      return;
+    }
+    state.data.queueTemplateIds = remainingIds;
+    if (state.data.activeTemplateId === removeId) {
+      state.data.activeTemplateId = remainingIds[0];
+      rememberActiveTemplate(state.data.activeTemplateId);
+      state.queueContactId = null;
+    }
+    rememberQueueTemplates(remainingIds);
+    persistTemplateInQueue(removeId, false);
+    render();
+    toast("Modelo removido das opções da fila.");
   }
   else if (action === "new-template") {
     if (state.busy) return;
@@ -2406,10 +2490,17 @@ document.addEventListener("click", function (ev) {
         state.busy = false;
         if (res.error) { toast("Não consegui excluir: " + friendlyError(res.error)); render(); return; }
         state.data.templates = state.data.templates.filter(function (x) { return x.id !== tid; });
-        if (state.data.activeTemplateId === tid) {
-          state.data.activeTemplateId = state.data.templates[0].id;
+        state.data.queueTemplateIds = (state.data.queueTemplateIds || [])
+          .filter(function (id) { return id !== tid; });
+        if (!state.data.queueTemplateIds.length && state.data.templates.length) {
+          state.data.queueTemplateIds = [state.data.templates[0].id];
+          persistTemplateInQueue(state.data.templates[0].id, true);
+        }
+        if (state.data.queueTemplateIds.indexOf(state.data.activeTemplateId) < 0) {
+          state.data.activeTemplateId = state.data.queueTemplateIds[0];
           rememberActiveTemplate(state.data.activeTemplateId);
         }
+        rememberQueueTemplates(state.data.queueTemplateIds);
         state.queueContactId = null;
         render();
       }, function (err) {
