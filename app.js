@@ -1559,8 +1559,9 @@ function scheduleTemplateSave(t) {
 // ---------------- settings tab ----------------
 function viewSettings() {
   var st = state.data.settings;
-  var html = '<section class="card"><h2>Meus dados</h2>';
-  html += '<p class="small muted">Conta: <b>' + esc(state.user.email) + "</b> · " + state.data.contacts.length + " cliente(s) na base</p>";
+  var impersonating = isImpersonating();
+  var html = '<section class="card"><h2>' + (impersonating ? "Dados deste perfil" : "Meus dados") + "</h2>";
+  html += '<p class="small muted">Conta: <b>' + esc(state.profile.email || state.user.email) + "</b> · " + state.data.contacts.length + " cliente(s) na base</p>";
   html += '<label class="field"><span>Seu nome (variável {vendedor})</span><input id="set-seller" value="' + esc(st.sellerName) + '" placeholder="Ex.: Alex"></label>';
   html += '<label class="field"><span>Nome da loja (variável {loja})</span><input id="set-store" value="' + esc(st.storeName) + '" placeholder="Ex.: Valdar Móveis"></label>';
   html += '<label class="field"><span>Meta de contatos por mês</span><input id="set-goal" type="number" min="1" max="100000" inputmode="numeric" value="' + esc(st.goal) + '"></label>';

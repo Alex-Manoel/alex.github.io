@@ -145,12 +145,13 @@ nav.mainnav {
 }
 nav.mainnav .inner { max-width: 760px; margin: 0 auto; display: flex; }
 nav.mainnav button {
-  flex: 1; background: none; border: none; color: var(--muted);
-  padding: 0.55rem 0.2rem 0.6rem; font-size: 0.78rem; font-weight: 600;
+  flex: 1 1 0; min-width: 0; background: none; border: none; color: var(--muted);
+  padding: 0.55rem 0.1rem 0.6rem; font-size: 0.7rem; font-weight: 600;
   display: flex; flex-direction: column; align-items: center; gap: 2px; min-height: 3.4rem;
 }
+nav.mainnav button span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 nav.mainnav button.active { color: var(--brand); }
-nav.mainnav svg { width: 22px; height: 22px; }
+nav.mainnav svg { width: 21px; height: 21px; flex: none; }
 @media (min-width: 720px) {
   nav.mainnav { position: sticky; top: 53px; bottom: auto; border-top: none; border-bottom: 1px solid var(--line); padding-bottom: 0; }
   nav.mainnav button { flex-direction: row; justify-content: center; font-size: 0.92rem; min-height: 2.9rem; }
