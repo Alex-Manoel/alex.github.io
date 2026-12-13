@@ -122,6 +122,9 @@ h2 { font-size: 1.05rem; margin: 0 0 0.6rem; }
   background: var(--surface); color: var(--muted); font-weight: 600;
 }
 .tabs-auth button.active { background: var(--brand); border-color: var(--brand); color: var(--brand-ink); }
+.google-button { width: 100%; margin-bottom: 0.9rem; }
+.auth-divider { display: flex; align-items: center; gap: 0.75rem; margin: 0 0 0.9rem; color: var(--muted); font-size: 0.82rem; }
+.auth-divider::before, .auth-divider::after { content: ""; flex: 1; border-top: 1px solid var(--line); }
 
 /* App chrome */
 .topbar {
