@@ -763,6 +763,11 @@ function ownRole() {
 function isAdmin() {
   return ownRole() === "admin";
 }
+function canUseAdminControls() {
+  // Controles exclusivos do ADM só aparecem no perfil do próprio ADM.
+  // Dentro do perfil de outra pessoa, a tela acompanha o cargo dela.
+  return isAdmin() && !isImpersonating();
+}
 function canManager() {
   return ownRole() === "admin" || ownRole() === "gestor";
 }
@@ -907,7 +912,7 @@ function viewManager() {
   if (state.managerError && !state.manager) {
     return '<section class="card"><h2>Gestor</h2>' +
       '<div class="notice error">' + esc(state.managerError) + "</div>" +
-      '<p class="small muted">Confira se o arquivo <b>supabase-gestor.sql</b> foi rodado no SQL Editor antes de subir esta versão.</p>' +
+      '<p class="small muted">Confira se o SQL do gestor enviado na conversa foi rodado no SQL Editor antes de subir esta versão.</p>' +
       '<button class="btn btn-primary" data-action="manager-refresh">Tentar de novo</button></section>';
   }
   if (!state.manager) {
@@ -923,7 +928,7 @@ function viewManager() {
     (state.managerLoading ? " disabled" : "") + ">" +
     (state.managerLoading ? "Atualizando…" : "Atualizar") + "</button></div>";
   html += '<p class="small muted">Números de cada pessoa da equipe (ADM, Gestor, Vendedor e Crediário). Conversão = compras do mês ÷ contatados no mês.' +
-    (isAdmin() ? " Como ADM, você pode mudar cargos e entrar em qualquer perfil." : " Como Gestor, você distribui e transfere clientes, mas não muda cargos nem entra em perfil alheio.") +
+    (canUseAdminControls() ? " Como ADM, você pode mudar cargos e entrar em qualquer perfil." : " Como Gestor, você distribui e transfere clientes, mas não muda cargos nem entra em perfil alheio.") +
     "</p>";
   html += '<div class="manager-sellers">';
   profiles.forEach(function (profile) {
@@ -946,7 +951,7 @@ function viewManager() {
     if (s.followups) {
       html += '<p class="small muted">' + s.followups + " retorno(s) vencido(s) aguardando.</p>";
     }
-    if (isAdmin()) {
+    if (canUseAdminControls()) {
       html += '<div class="manager-admin-actions">';
       if (profile.role === "admin") {
         html += '<p class="small muted">ADM máximo do projeto. Este cargo não pode ser alterado pelo app.</p>';
@@ -2114,7 +2119,7 @@ function bindView() {
   });
   document.querySelectorAll("[data-manager-role]").forEach(function (select) {
     select.addEventListener("change", function () {
-      if (!isAdmin() || state.busy) { render(); return; }
+      if (!canUseAdminControls() || state.busy) { render(); return; }
       var profileId = select.getAttribute("data-manager-role");
       var profile = managerProfileById(profileId);
       var newRole = select.value;
@@ -2283,7 +2288,7 @@ document.addEventListener("click", function (ev) {
     loadManager(true);
   }
   else if (action === "enter-profile") {
-    if (!isAdmin() || state.busy || !state.manager) return;
+    if (!canUseAdminControls() || state.busy || !state.manager) return;
     var targetProfile = managerProfileById(el.getAttribute("data-id"));
     if (!targetProfile || targetProfile.id === state.user.id) return;
     state.notice = "";
