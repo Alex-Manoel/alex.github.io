@@ -727,6 +727,15 @@ function isAdmin() {
 function canManager() {
   return ownRole() === "admin" || ownRole() === "gestor";
 }
+function showManagerTab() {
+  // A aba acompanha o perfil aberto: some dentro de Vendedor/Crediário,
+  // aparece como Gestor dentro de um Gestor e como Adm no perfil do ADM.
+  return canManager() && !!state.profile &&
+    (state.profile.role === "admin" || state.profile.role === "gestor");
+}
+function managerTabLabel() {
+  return !isImpersonating() && isAdmin() ? "Adm" : "Gestor";
+}
 function roleLabel(role) {
   return ROLE_LABEL[role] || "Vendedor";
 }
@@ -1094,10 +1103,11 @@ function render() {
   html += '<span class="spacer"></span>';
   html += '<button class="btn logout-button" data-action="logout">Sair</button>';
   html += "</div></header>";
-  if (state.tab === "gestor" && !canManager()) state.tab = "fila";
+  if (state.tab === "gestor" && !showManagerTab()) state.tab = "fila";
   html += '<nav class="mainnav"><div class="inner">';
-  NAV.filter(function (n) { return n.id !== "gestor" || canManager(); }).forEach(function (n) {
-    html += '<button data-action="tab" data-tab="' + n.id + '" class="' + (state.tab === n.id ? "active" : "") + '">' + n.icon + "<span>" + n.label + "</span></button>";
+  NAV.filter(function (n) { return n.id !== "gestor" || showManagerTab(); }).forEach(function (n) {
+    var label = n.id === "gestor" ? managerTabLabel() : n.label;
+    html += '<button data-action="tab" data-tab="' + n.id + '" class="' + (state.tab === n.id ? "active" : "") + '">' + n.icon + "<span>" + label + "</span></button>";
   });
   html += "</div></nav>";
   html += '<main class="wrap">';
