@@ -189,22 +189,19 @@ nav.mainnav svg { width: 22px; height: 22px; }
   border-radius: 99px; padding: 0.35rem 0.8rem; font-weight: 600; font-size: 0.85rem; min-height: 2.4rem;
 }
 .filters button.active { background: var(--brand); border-color: var(--brand); color: var(--brand-ink); }
-.client-row { display: flex; gap: 0.6rem; align-items: center; padding: 0.65rem 0; border-bottom: 1px solid var(--line); }
-.client-row:last-child { border-bottom: none; }
-.client-row .info { flex: 1; min-width: 0; }
-.client-row .info b { display: block; overflow-wrap: anywhere; }
-.client-row select { width: auto; min-height: 2.5rem; padding: 0.35rem 0.4rem; font-size: 0.85rem; }
-@media (max-width: 719px) {
-  .client-row {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto auto auto;
-    align-items: center;
-  }
-  .client-row .info { grid-column: 1 / -1; }
-  .client-row .info b { overflow-wrap: normal; }
-  .client-row .info span { display: block; }
-  .client-row select { width: 100%; min-width: 0; }
+.client-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
+  gap: 0.6rem;
+  align-items: center;
+  padding: 0.65rem 0;
+  border-bottom: 1px solid var(--line);
 }
+.client-row:last-child { border-bottom: none; }
+.client-row .info { grid-column: 1 / -1; min-width: 0; }
+.client-row .info b { display: block; overflow-wrap: normal; }
+.client-row .info span { display: block; }
+.client-row select { width: 100%; min-width: 0; min-height: 2.5rem; padding: 0.35rem 0.4rem; font-size: 0.85rem; }
 .icon-btn {
   width: 2.5rem; height: 2.5rem; flex: none; border-radius: 10px;
   border: 1px solid var(--line); background: var(--surface); color: var(--muted);
