@@ -354,7 +354,11 @@ function download(filename, content, type) {
   setTimeout(function () { URL.revokeObjectURL(url); }, 2000);
 }
 function displayName() {
-  if (state.data && state.data.settings.sellerName) return state.data.settings.sellerName;
+  // O cabeçalho usa o nome escolhido em Ajustes ({vendedor}), não o login.
+  // O login só aparece enquanto esse campo estiver vazio.
+  var chosen = state.data && state.data.settings.sellerName
+    ? state.data.settings.sellerName.trim() : "";
+  if (chosen) return chosen;
   if (state.profile && state.profile.username) return state.profile.username;
   if (state.user && state.user.email) return state.user.email.split("@")[0];
   return "Vendedor";
@@ -546,7 +550,7 @@ function renderAuth() {
     html += '<label class="field"><span>Senha</span><input name="password" type="password" autocomplete="current-password" placeholder="Sua senha" required></label>';
     html += '<button class="btn btn-primary full-width" type="submit">Entrar</button>';
     html += '<div class="forgot-line"><button class="btn btn-ghost" type="button" data-action="forgot-password">Esqueci minha senha</button></div>';
-    html += '<p class="small muted">Você continua conectado neste navegador. Para trocar de vendedor, use “Sair / trocar” dentro do app.</p></form>';
+    html += '<p class="small muted">Você continua conectado neste navegador. Para trocar de vendedor, use “Sair” dentro do app.</p></form>';
   } else {
     html += '<form id="create-form" novalidate>';
     html += '<label class="field"><span>E-mail</span><input name="email" type="email" autocomplete="email" placeholder="seu@email.com" required></label>';
@@ -680,9 +684,8 @@ function render() {
   html += '<header class="topbar"><div class="topbar-inner">';
   html += '<span class="avatar" aria-hidden="true">' + esc(displayName().charAt(0).toUpperCase()) + "</span>";
   html += '<span class="who">' + esc(displayName()) + "</span>";
-  if (state.data.settings.storeName) html += '<span class="muted small">' + esc(state.data.settings.storeName) + "</span>";
   html += '<span class="spacer"></span>';
-  html += '<button class="btn logout-button" data-action="logout">Sair / trocar</button>';
+  html += '<button class="btn logout-button" data-action="logout">Sair</button>';
   html += "</div></header>";
   html += '<nav class="mainnav"><div class="inner">';
   NAV.forEach(function (n) {
@@ -1474,7 +1477,14 @@ function bindView() {
     });
   });
   var seller = document.getElementById("set-seller");
-  if (seller) seller.addEventListener("input", function () { state.data.settings.sellerName = seller.value; scheduleSettingsSave(); });
+  if (seller) seller.addEventListener("input", function () {
+    state.data.settings.sellerName = seller.value;
+    scheduleSettingsSave();
+    var who = document.querySelector(".topbar .who");
+    var avatar = document.querySelector(".topbar .avatar");
+    if (who) who.textContent = displayName();
+    if (avatar) avatar.textContent = displayName().charAt(0).toUpperCase();
+  });
   var store = document.getElementById("set-store");
   if (store) store.addEventListener("input", function () { state.data.settings.storeName = store.value; scheduleSettingsSave(); });
   var goal = document.getElementById("set-goal");

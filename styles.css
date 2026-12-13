@@ -132,8 +132,9 @@ h2 { font-size: 1.05rem; margin: 0 0 0.6rem; }
   max-width: 760px; margin: 0 auto; padding: 0.55rem 1rem;
   display: flex; align-items: center; gap: 0.6rem;
 }
-.topbar .who { font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.topbar .who { font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .topbar .spacer { flex: 1; }
+.topbar .logout-button { flex: none; white-space: nowrap; }
 nav.mainnav {
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 20;
   background: var(--surface); border-top: 1px solid var(--line);
@@ -193,6 +194,17 @@ nav.mainnav svg { width: 22px; height: 22px; }
 .client-row .info { flex: 1; min-width: 0; }
 .client-row .info b { display: block; overflow-wrap: anywhere; }
 .client-row select { width: auto; min-height: 2.5rem; padding: 0.35rem 0.4rem; font-size: 0.85rem; }
+@media (max-width: 719px) {
+  .client-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto auto;
+    align-items: center;
+  }
+  .client-row .info { grid-column: 1 / -1; }
+  .client-row .info b { overflow-wrap: normal; }
+  .client-row .info span { display: block; }
+  .client-row select { width: 100%; min-width: 0; }
+}
 .icon-btn {
   width: 2.5rem; height: 2.5rem; flex: none; border-radius: 10px;
   border: 1px solid var(--line); background: var(--surface); color: var(--muted);
