@@ -1678,19 +1678,24 @@ function viewSettings() {
   }
 
   html += '<section class="card"><h2>' +
-    (impersonating ? "Excluir dados deste perfil" : "Excluir meus dados") + "</h2>";
+    (impersonating ? "Excluir dados ou conta deste perfil" : "Excluir meus dados") + "</h2>";
   html += '<p class="small muted">Apaga todos os clientes, modelos e histórico ' +
     (impersonating
       ? "do perfil de <b>" + esc(displayName()) + "</b>"
       : "da conta <b>" + esc(state.user.email) + "</b>") +
     " no banco" +
     (impersonating
-      ? ", sem apagar a conta de login da pessoa e sem sair da sua sessão de ADM"
+      ? ". <b>Excluir dados</b> mantém a conta de login da pessoa; <b>Excluir conta</b> apaga também o login e o perfil, e você volta automaticamente para o seu perfil de ADM"
       : " e sai do app. A conta continua existindo (dá para entrar de novo com a base vazia)") +
     ". Não tem como desfazer — exporte um backup antes se quiser guardar.</p>";
-  html += '<div id="delete-data-zone"><button class="btn btn-danger" data-action="delete-data-ask">' +
+  html += '<div id="delete-data-zone"><div class="row">' +
+    '<button class="btn btn-danger" data-action="delete-data-ask">' +
     (impersonating ? "Excluir dados deste perfil…" : "Excluir meus dados…") +
-    "</button></div></section>";
+    "</button>" +
+    (impersonating && isAdmin()
+      ? '<button class="btn btn-danger" data-action="delete-account-ask">Excluir conta…</button>'
+      : "") +
+    "</div></div></section>";
 
   html += '<section class="card"><details class="help"><summary>Como funciona</summary>' +
     "<ul>" +
@@ -2554,6 +2559,43 @@ document.addEventListener("click", function (ev) {
       ' no banco, sem volta. A conta de login não é apagada.</div>' +
       '<div class="row"><button class="btn btn-danger" data-action="delete-data-do">Sim, excluir tudo</button>' +
       '<button class="btn" data-action="delete-data-cancel">Cancelar</button></div>';
+  }
+  else if (action === "delete-account-ask") {
+    if (!isAdmin() || !isImpersonating() || state.busy) return;
+    var accountZone = document.getElementById("delete-data-zone");
+    accountZone.innerHTML = '<div class="notice error">Tem certeza? Isso exclui a conta de <b>' +
+      esc(displayName()) + '</b> (' + esc(state.profile.email || "") +
+      '), incluindo login, perfil, clientes, modelos e histórico. A pessoa não conseguirá mais entrar e não tem como desfazer.</div>' +
+      '<div class="row"><button class="btn btn-danger" data-action="delete-account-do">Sim, excluir conta</button>' +
+      '<button class="btn" data-action="delete-data-cancel">Cancelar</button></div>';
+  }
+  else if (action === "delete-account-do") {
+    if (!isAdmin() || !isImpersonating() || state.busy || !state.ownProfile) return;
+    state.busy = true;
+    el.disabled = true;
+    el.textContent = "Excluindo conta…";
+    var targetProfileId = state.profile.id;
+    var targetName = displayName();
+    sb.rpc("delete_profile_account", { p_profile_id: targetProfileId })
+      .then(function (res) {
+        if (res.error) throw res.error;
+        state.busy = false;
+        state.manager = null;
+        toast("Conta de " + targetName + " excluída.");
+        return loadProfileData(state.ownProfile, { tab: "gestor" }).then(function () {
+          return loadManager(true);
+        });
+      })
+      .catch(function (err) {
+        state.busy = false;
+        var msg = String((err && err.message) || err || "");
+        if (/delete_profile_account|schema cache|function/i.test(msg)) {
+          toast("Não consegui excluir a conta: rode o SQL de exclusão de conta enviado na conversa e tente de novo.");
+        } else {
+          toast("Não consegui excluir a conta: " + friendlyError(err));
+        }
+        render();
+      });
   }
   else if (action === "delete-data-cancel") render();
   else if (action === "delete-data-do") {
