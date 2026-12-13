@@ -1330,21 +1330,27 @@ function refreshQueueLinks() {
 // Marca status gravando no Supabase. Só muda a tela depois que o banco
 // confirma; se falhar, mantém tudo como estava e avisa.
 function markStatus(contact, status) {
+  if (status === "enviado") {
+    var template = activeTemplate();
+    var ownerId = contact.ownerId || effectiveOwnerId();
+    var profileData = state.data;
+    return sb.rpc("record_client_send", {
+      p_client_id: contact.id,
+      p_owner_id: ownerId,
+      p_template_id: template ? template.id : null,
+      p_contacted_month: monthKey(new Date()),
+    }).then(function (res) {
+      if (res.error) throw res.error;
+      if (state.data !== profileData) return;
+      Object.assign(contact, contactFromRow(res.data.client));
+      profileData.sends.unshift(sendFromRow(res.data.send));
+    });
+  }
+
   var now = Date.now();
   var patch = { status: status, status_at: iso(now) };
   var local = { status: status, statusAt: now };
-  if (status === "enviado") {
-    var attempts = (contact.attempts || 0) + 1;
-    var days = attempts <= 1 ? 2 : 5;
-    patch.attempts = attempts;
-    patch.last_sent_at = iso(now);
-    patch.contacted_month = monthKey(new Date());
-    patch.followup_at = iso(now + days * 24 * 60 * 60 * 1000);
-    local.attempts = attempts;
-    local.lastSentAt = now;
-    local.contactedMonth = patch.contacted_month;
-    local.followupAt = now + days * 24 * 60 * 60 * 1000;
-  } else if (status === "respondeu" || status === "comprou") {
+  if (status === "respondeu" || status === "comprou") {
     patch.contacted_month = monthKey(new Date());
     patch.followup_at = null;
     local.contactedMonth = patch.contacted_month;
@@ -1362,19 +1368,6 @@ function markStatus(contact, status) {
     .then(function (res) {
       if (res.error) throw res.error;
       Object.assign(contact, local);
-      if (status !== "enviado") return null;
-      var tpl = activeTemplate();
-      return sb.from("sends")
-        .insert({ owner_id: contact.ownerId || effectiveOwnerId(), client_id: contact.id, template_id: tpl ? tpl.id : null })
-        .select("*").single()
-        .then(function (res2) {
-          if (res2.error) {
-            toast("Status salvo, mas não consegui registrar o envio no histórico: " + friendlyError(res2.error));
-            return null;
-          }
-          state.data.sends.unshift(sendFromRow(res2.data));
-          return null;
-        });
     });
 }
 
