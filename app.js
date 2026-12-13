@@ -794,58 +794,69 @@ function managerSelectedIds() {
   if (!state.managerSelectedOwners) return all;
   return all.filter(function (id) { return state.managerSelectedOwners[id]; });
 }
-function loadManager(force) {
+function loadManager(force, refreshOwnData) {
   if (!canManager() || state.managerLoading) return Promise.resolve();
   if (state.manager && !force) return Promise.resolve();
+  var user = state.user;
+  var profileData = state.data;
+  var ownerId = effectiveOwnerId();
+  var previous = state.manager;
+  var now = new Date();
+  var year = now.getFullYear(), month = now.getMonth(), day = now.getDate();
   state.managerLoading = true;
   state.managerError = "";
   if (state.tab === "gestor") render();
   return Promise.all([
     fetchAll("profiles", "created_at", true),
-    fetchAll("clients", "queued_at", true),
-    fetchAll("sends", "sent_at", false),
+    sb.rpc("manager_team_totals", {
+      p_month: monthKey(now),
+      p_month_start: iso(new Date(year, month, 1).getTime()),
+      p_next_month: iso(new Date(year, month + 1, 1).getTime()),
+      p_today_start: iso(new Date(year, month, day).getTime()),
+      p_today_end: iso(new Date(year, month, day, 23, 59, 59).getTime()),
+      p_tomorrow: iso(new Date(year, month, day + 1).getTime()),
+    }),
+    refreshOwnData && ownerId ? Promise.all([
+      fetchAll("clients", "queued_at", true, ownerId),
+      fetchAll("sends", "sent_at", false, ownerId),
+    ]) : null,
   ]).then(function (results) {
-    var profiles = results[0].slice().sort(function (a, b) {
-      return String(a.created_at || "").localeCompare(String(b.created_at || ""));
-    });
-    var clients = results[1].map(contactFromRow);
-    var sends = results[2].map(sendFromRow);
-    state.manager = { profiles: profiles, clients: clients, sends: sends };
+    if (state.user !== user) return;
+    if (results[1].error) throw results[1].error;
+    state.manager = {
+      profiles: results[0], totals: results[1].data || {},
+      search: null, duplicates: null, preview: null,
+    };
     state.managerLoading = false;
-    // Mantém as abas normais sincronizadas com o perfil efetivo aberto
-    // (o próprio, ou o perfil em que o ADM entrou).
-    if (state.data && effectiveOwnerId()) {
-      state.data.contacts = clients.filter(function (c) { return c.ownerId === effectiveOwnerId(); });
-      state.data.sends = sends.filter(function (send) { return send.ownerId === effectiveOwnerId(); });
+    if (results[2] && profileData && state.data === profileData) {
+      profileData.contacts = results[2][0].map(contactFromRow);
+      profileData.sends = results[2][1].map(sendFromRow);
       state.queueContactId = null;
       state.queueMessage = null;
     }
-    if (state.tab === "gestor") render();
+    if (state.tab !== "gestor") return;
+    render();
+    if (state.managerSearch.trim()) {
+      var searchPage = previous && previous.search && previous.search.page;
+      loadManagerList("search", searchPage || 0);
+    }
+    if (previous && previous.duplicates) loadManagerList("duplicates", previous.duplicates.page);
+    if (state.managerImportText.trim()) checkManagerPreview();
   }).catch(function (err) {
+    if (state.user !== user) return;
     state.managerLoading = false;
     state.managerError = friendlyError(err);
     if (state.tab === "gestor") render();
   });
 }
 function managerStatsFor(profile) {
-  var contacts = state.manager.clients.filter(function (c) { return c.ownerId === profile.id; });
-  var sends = state.manager.sends.filter(function (send) { return send.ownerId === profile.id; });
-  var stats = computeStats(contacts, sends);
+  var stats = Object.assign({
+    total: 0, queue: 0, sentToday: 0, contactedMonth: 0, replies: 0, purchases: 0, followups: 0,
+  }, state.manager.totals[profile.id]);
   stats.conversion = stats.contactedMonth
     ? Math.round((stats.purchases / stats.contactedMonth) * 1000) / 10
     : null;
   return stats;
-}
-function managerDuplicateGroups() {
-  var byPhone = {};
-  state.manager.clients.forEach(function (c) {
-    if (!byPhone[c.phone]) byPhone[c.phone] = [];
-    byPhone[c.phone].push(c);
-  });
-  return Object.keys(byPhone)
-    .filter(function (phone) { return byPhone[phone].length > 1; })
-    .sort()
-    .map(function (phone) { return { phone: phone, clients: byPhone[phone] }; });
 }
 function managerProfileById(id) {
   if (!state.manager) return null;
@@ -882,12 +893,115 @@ function managerClientRow(client, allowDelete) {
   html += "</div>";
   return html;
 }
+var MANAGER_PAGE_SIZE = 25;
+var managerSearchTimer, managerPreviewTimer;
+
+function updateManagerSection(id, html) {
+  var section = document.getElementById(id);
+  if (section) section.innerHTML = html;
+}
+function loadManagerList(kind, page) {
+  var manager = state.manager;
+  if (!manager || !canManager()) return;
+  var search = kind === "search";
+  var query = state.managerSearch.trim();
+  if (search && !query) {
+    manager.search = null;
+    updateManagerSection("manager-search-results", managerListHtml(kind));
+    return;
+  }
+  var request = { page: page, loading: true, rows: [] };
+  manager[kind] = request;
+  var id = "manager-" + kind + "-results";
+  updateManagerSection(id, managerListHtml(kind));
+  var params = { p_offset: page * MANAGER_PAGE_SIZE };
+  if (search) params.p_query = query;
+  return sb.rpc(search ? "manager_search_clients" : "manager_duplicate_clients", params)
+    .then(function (res) {
+      if (res.error) throw res.error;
+      if (state.manager !== manager || manager[kind] !== request) return;
+      var rows = res.data || [];
+      if (!rows.length && page) return loadManagerList(kind, page - 1);
+      request.more = rows.length > MANAGER_PAGE_SIZE;
+      request.rows = rows.slice(0, MANAGER_PAGE_SIZE).map(function (row) {
+        return search ? contactFromRow(row) : {
+          phone: row.phone, clients: row.clients.map(contactFromRow),
+        };
+      });
+    }).catch(function (err) {
+      request.error = friendlyError(err);
+    }).then(function () {
+      request.loading = false;
+      if (state.manager === manager && manager[kind] === request) {
+        updateManagerSection(id, managerListHtml(kind));
+      }
+    });
+}
+function managerListHtml(kind) {
+  var list = state.manager[kind];
+  var search = kind === "search";
+  function pageButton(page, label) {
+    return '<button class="btn" data-action="manager-list" data-list="' + kind +
+      '" data-page="' + page + '">' + label + '</button>';
+  }
+  if (!list) return search
+    ? '<p class="small muted">Digite para localizar um cliente em qualquer base.</p>'
+    : pageButton(0, "Ver duplicados");
+  if (list.loading) return '<p class="small muted" role="status">Carregando…</p>';
+  if (list.error) return '<p class="notice error">' + esc(list.error) + "</p>" +
+    pageButton(list.page, "Tentar de novo");
+  if (!list.rows.length) return '<p class="small muted">' +
+    (search ? "Nenhum cliente da equipe encontrado." : "Nenhum telefone duplicado encontrado.") + "</p>";
+  var html = list.rows.map(function (row) {
+    if (search) return managerClientRow(row, false);
+    return '<div class="manager-duplicate"><b>' + esc(formatPhone(row.phone)) + "</b>" +
+      row.clients.map(function (client) { return managerClientRow(client, true); }).join("") + "</div>";
+  }).join("");
+  if (list.page || list.more) {
+    html += '<div class="row">' + (list.page ? pageButton(list.page - 1, "Anterior") : "") +
+      '<span class="small muted">Página ' + (list.page + 1) + "</span>" +
+      (list.more ? pageButton(list.page + 1, "Próxima") : "") + "</div>";
+  }
+  return html;
+}
+function managerListedClient(id, duplicates) {
+  var list = state.manager[duplicates ? "duplicates" : "search"];
+  if (!list || !list.rows) return null;
+  var rows = duplicates ? list.rows.flatMap(function (group) { return group.clients; }) : list.rows;
+  return rows.find(function (contact) { return contact.id === id; });
+}
+function checkManagerPreview() {
+  clearTimeout(managerPreviewTimer);
+  var manager = state.manager;
+  if (!manager) return;
+  var userId = state.user.id;
+  var rows = parseList(state.managerImportText);
+  var request = { rows: rows, pending: true };
+  manager.preview = request;
+  updateManagerSection("manager-import-preview", managerImportPreviewHtml());
+  if (!rows.length) return;
+  managerPreviewTimer = setTimeout(function () {
+    if (state.manager !== manager || manager.preview !== request) return;
+    existingPhones(rows.map(function (row) { return normalizePhone(row.phone); }), userId)
+      .then(function (found) { request.found = found; })
+      .catch(function (err) { request.error = friendlyError(err); })
+      .then(function () {
+        request.pending = false;
+        if (state.manager === manager && manager.preview === request) {
+          updateManagerSection("manager-import-preview", managerImportPreviewHtml());
+        }
+      });
+  }, 300);
+}
 function managerImportPreviewHtml() {
   if (!state.managerImportText.trim() || !state.manager) return "";
-  var rows = parseList(state.managerImportText);
-  var existing = {};
-  state.manager.clients.forEach(function (c) { existing[c.phone] = true; });
-  var p = previewImport(rows, existing);
+  var preview = state.manager.preview;
+  if (!preview) return "";
+  if (!preview.rows.length) return '<p class="small muted">Nenhum contato reconhecido na lista.</p>';
+  if (preview.pending) return '<p class="small muted" role="status">Conferindo telefones…</p>';
+  if (preview.error) return '<p class="notice error">Não consegui conferir a prévia: ' +
+    esc(preview.error) + '</p><button class="btn" data-action="manager-preview">Tentar de novo</button>';
+  var p = previewImport(preview.rows, preview.found);
   var selected = managerSelectedIds().length;
   var html = '<div class="notice info import-preview">';
   html += "<b>" + p.valid + "</b> novo(s) para distribuir";
@@ -912,7 +1026,7 @@ function viewManager() {
   if (state.managerError && !state.manager) {
     return '<section class="card"><h2>Gestor</h2>' +
       '<div class="notice error">' + esc(state.managerError) + "</div>" +
-      '<p class="small muted">Confira se o SQL do gestor enviado na conversa foi rodado no SQL Editor antes de subir esta versão.</p>' +
+      '<p class="small muted">Confira se o SQL de consultas do painel foi executado no Supabase.</p>' +
       '<button class="btn btn-primary" data-action="manager-refresh">Tentar de novo</button></section>';
   }
   if (!state.manager) {
@@ -923,6 +1037,7 @@ function viewManager() {
   var profiles = state.manager.profiles;
   var selectedIds = managerSelectedIds();
   var html = '<section class="card">';
+  if (state.managerError) html += '<p class="notice error">' + esc(state.managerError) + "</p>";
   html += '<div class="row"><h2 class="grow">Equipe</h2>' +
     '<button class="btn" data-action="manager-refresh"' +
     (state.managerLoading ? " disabled" : "") + ">" +
@@ -1005,49 +1120,19 @@ function viewManager() {
   html += '<button class="btn btn-primary import-button" data-action="manager-distribute">Distribuir clientes</button>';
   html += "</section>";
 
-  var duplicates = managerDuplicateGroups();
-  html += '<section class="card"><h2>Telefones duplicados antigos (' + duplicates.length + ")</h2>";
-  if (!duplicates.length) {
-    html += '<p class="muted small">Nenhum telefone está repetido entre contas. Novas duplicações são bloqueadas na importação.</p>';
-  } else {
-    html += '<p class="small muted">Estes duplicados já existiam antes da proteção e não foram apagados automaticamente. Confira qual cópia deve ficar e exclua a outra, ou transfira uma cópia se ela estiver com a pessoa errada.</p>';
-    duplicates.slice(0, 100).forEach(function (group) {
-      html += '<div class="manager-duplicate"><b>' + esc(formatPhone(group.phone)) + "</b>";
-      group.clients.forEach(function (client) { html += managerClientRow(client, true); });
-      html += "</div>";
-    });
-    if (duplicates.length > 100) {
-      html += '<p class="small muted">Mostrando 100 de ' + duplicates.length + " telefones duplicados.</p>";
-    }
-  }
-  html += "</section>";
+  html += '<section class="card"><h2>Telefones duplicados antigos</h2>' +
+    '<p class="small muted">Confira qual cópia deve ficar, transfira ou exclua a cópia escolhida.</p>' +
+    '<div id="manager-duplicates-results">' + managerListHtml("duplicates") + "</div></section>";
 
   html += '<section class="card"><h2>Buscar e transferir cliente</h2>';
   html += '<input id="manager-search" type="search" placeholder="Buscar por nome, telefone ou pessoa da equipe…" value="' +
     esc(state.managerSearch) + '">';
-  var q = state.managerSearch.trim().toLowerCase();
-  var qDigits = q.replace(/\D/g, "");
-  var found = !q ? [] : state.manager.clients.filter(function (c) {
-    var owner = managerProfileById(c.ownerId);
-    return (c.name || "").toLowerCase().indexOf(q) !== -1 ||
-      (qDigits && c.phone.indexOf(qDigits) !== -1) ||
-      profileDisplayName(owner).toLowerCase().indexOf(q) !== -1;
-  }).sort(function (a, b) { return (a.name || "").localeCompare(b.name || ""); });
-  if (q && !found.length) {
-    html += '<div class="empty"><p>Nenhum cliente da equipe encontrado.</p></div>';
-  } else if (found.length) {
-    found.slice(0, 100).forEach(function (client) { html += managerClientRow(client, false); });
-    if (found.length > 100) {
-      html += '<p class="small muted">Mostrando 100 de ' + found.length + ". Refine a busca.</p>";
-    }
-  } else {
-    html += '<p class="small muted">Digite para localizar um cliente em qualquer base e transferi-lo para outra pessoa da equipe.</p>';
-  }
-  html += "</section>";
+  html += '<div id="manager-search-results" aria-live="polite">' +
+    managerListHtml("search") + "</div></section>";
   return html;
 }
 function doManagerDistribute(btn) {
-  if (!canManager() || state.busy || !state.manager) return;
+  if (!canManager() || state.busy || state.managerLoading || !state.manager) return;
   var ownerIds = managerSelectedIds();
   if (!ownerIds.length) { toast("Selecione pelo menos uma pessoa para receber."); return; }
   var rows = parseList(state.managerImportText);
@@ -1088,7 +1173,7 @@ function doManagerDistribute(btn) {
     state.managerImportText = "";
     state.busy = false;
     toast("Distribuição concluída.");
-    return loadManager(true);
+    return loadManager(true, ownerIds.indexOf(effectiveOwnerId()) !== -1);
   }).catch(function (err) {
     state.busy = false;
     toast("Não consegui distribuir: " + friendlyError(err));
@@ -2084,8 +2169,7 @@ function bindView() {
   if (managerText) managerText.addEventListener("input", function () {
     state.managerImportText = managerText.value;
     state.managerResult = "";
-    var pv = document.getElementById("manager-import-preview");
-    if (pv) pv.innerHTML = managerImportPreviewHtml();
+    checkManagerPreview();
   });
   var managerAlready = document.getElementById("manager-import-already");
   if (managerAlready) managerAlready.addEventListener("change", function () {
@@ -2099,6 +2183,7 @@ function bindView() {
       state.managerImportText = text;
       state.managerResult = "";
       render();
+      checkManagerPreview();
       toast("Arquivo carregado. Confira a prévia e toque em Distribuir clientes.");
     }, function () { toast("Não consegui ler esse arquivo. Tente colar a lista."); });
   });
@@ -2144,10 +2229,13 @@ function bindView() {
   var managerSearch = document.getElementById("manager-search");
   if (managerSearch) managerSearch.addEventListener("input", function () {
     state.managerSearch = managerSearch.value;
-    var pos = managerSearch.selectionStart;
-    render();
-    var again = document.getElementById("manager-search");
-    if (again) { again.focus(); try { again.setSelectionRange(pos, pos); } catch (e) {} }
+    var manager = state.manager;
+    clearTimeout(managerSearchTimer);
+    manager.search = state.managerSearch.trim() ? { loading: true } : null;
+    updateManagerSection("manager-search-results", managerListHtml("search"));
+    if (manager.search) managerSearchTimer = setTimeout(function () {
+      if (state.manager === manager && state.tab === "gestor") loadManagerList("search", 0);
+    }, 250);
   });
   var seller = document.getElementById("set-seller");
   if (seller) seller.addEventListener("input", function () {
@@ -2279,12 +2367,20 @@ document.addEventListener("click", function (ev) {
     state.notice = "";
     render();
     window.scrollTo(0, 0);
-    if (state.tab === "gestor") loadManager(false);
+    if (state.tab === "gestor") loadManager(true);
   }
   else if (action === "manager-refresh") {
+    if (state.busy) return;
     state.managerError = "";
     loadManager(true);
   }
+  else if (action === "manager-list") {
+    var listKind = el.getAttribute("data-list");
+    var listPage = Number(el.getAttribute("data-page"));
+    if ((listKind === "search" || listKind === "duplicates") &&
+        Number.isSafeInteger(listPage) && listPage >= 0) loadManagerList(listKind, listPage);
+  }
+  else if (action === "manager-preview") checkManagerPreview();
   else if (action === "enter-profile") {
     if (!canUseAdminControls() || state.busy || !state.manager) return;
     var targetProfile = managerProfileById(el.getAttribute("data-id"));
@@ -2303,10 +2399,10 @@ document.addEventListener("click", function (ev) {
   }
   else if (action === "manager-distribute") doManagerDistribute(el);
   else if (action === "manager-transfer") {
-    if (!canManager() || state.busy || !state.manager) return;
+    if (!canManager() || state.busy || state.managerLoading || !state.manager) return;
     var clientId = el.getAttribute("data-id");
-    var targetSelect = document.querySelector('[data-manager-target="' + clientId + '"]');
-    var client = state.manager.clients.filter(function (c) { return c.id === clientId; })[0];
+    var targetSelect = el.closest(".manager-client").querySelector("[data-manager-target]");
+    var client = managerListedClient(clientId, !!el.closest(".manager-duplicate"));
     var newOwnerId = targetSelect ? targetSelect.value : "";
     if (!client || !newOwnerId) return;
     if (client.ownerId === newOwnerId) {
@@ -2324,7 +2420,7 @@ document.addEventListener("click", function (ev) {
       state.busy = false;
       toast((client.name || formatPhone(client.phone)) + " transferido para " +
         profileDisplayName(managerProfileById(newOwnerId)) + ".");
-      return loadManager(true);
+      return loadManager(true, [client.ownerId, newOwnerId].indexOf(effectiveOwnerId()) !== -1);
     }).catch(function (err) {
       state.busy = false;
       toast("Não consegui transferir: " + friendlyError(err));
@@ -2332,9 +2428,9 @@ document.addEventListener("click", function (ev) {
     });
   }
   else if (action === "manager-delete-duplicate") {
-    if (!canManager() || state.busy || !state.manager) return;
+    if (!canManager() || state.busy || state.managerLoading || !state.manager) return;
     var duplicateId = el.getAttribute("data-id");
-    var duplicate = state.manager.clients.filter(function (c) { return c.id === duplicateId; })[0];
+    var duplicate = managerListedClient(duplicateId, true);
     if (!duplicate) return;
     if (el.getAttribute("data-confirm") !== "1") {
       el.setAttribute("data-confirm", "1");
@@ -2350,7 +2446,7 @@ document.addEventListener("click", function (ev) {
         if (res.error) throw res.error;
         state.busy = false;
         toast("Cópia duplicada excluída.");
-        return loadManager(true);
+        return loadManager(true, duplicate.ownerId === effectiveOwnerId());
       })
       .catch(function (err) {
         state.busy = false;
