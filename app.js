@@ -1489,7 +1489,7 @@ function viewClients() {
     shown.forEach(function (c) {
       var msg = renderTemplate(activeTemplate().body, c, state.data.settings);
       var main = waMainLink(c.phone, msg);
-      html += '<div class="client-row"><div class="info">';
+      html += '<div class="client-row"><div class="client-head"><div class="info">';
       html += "<b>" + esc(c.name || "Sem nome") + "</b>";
       html += '<span class="small muted">' + esc(formatPhone(c.phone));
       if (c.city) html += " · " + esc(c.city);
@@ -1497,11 +1497,14 @@ function viewClients() {
       if (followupDue(c)) html += " · retorno vencido";
       else if (c.status === "enviado" && c.followupAt) html += " · retorno " + fmtDate(c.followupAt);
       html += "</span></div>";
-      html += '<select data-client-status="' + esc(c.id) + '" aria-label="Status de ' + esc(c.name || c.phone) + '">';
+      html += '<select class="status-chip" data-client-status="' + esc(c.id) + '" aria-label="Status de ' + esc(c.name || c.phone) + '">';
       Object.keys(STATUS_LABEL).forEach(function (k) {
         html += '<option value="' + k + '"' + (c.status === k ? " selected" : "") + ">" + STATUS_LABEL[k] + "</option>";
       });
-      html += "</select>";
+      html += "</select></div>";
+      html += '<div class="client-note-row">';
+      html += '<input class="client-note' + (c.note ? "" : " empty-note") + '" data-client-note="' + esc(c.id) +
+        '" value="' + esc(c.note) + '" placeholder="✎ Sem observação — clique para adicionar" aria-label="Observação de ' + esc(c.name || c.phone) + '">';
       html += '<a class="icon-btn" href="' + esc(main.href) + '"' + (main.target ? ' target="' + main.target + '" rel="noopener"' : "") +
         ' aria-label="Abrir WhatsApp de ' + esc(c.name || c.phone) + '" title="Abrir no WhatsApp">' +
         '<svg viewBox="0 0 24 24" width="20" height="20" fill="var(--wa)"><path d="M12 2a10 10 0 0 0-8.6 15.1L2 22l5.1-1.3A10 10 0 1 0 12 2zm5.4 14.1c-.2.6-1.3 1.2-1.8 1.2-.5.1-1 .2-3.4-.7-2.9-1.2-4.7-4.1-4.9-4.3-.1-.2-1.1-1.5-1.1-2.9s.7-2 1-2.3c.2-.3.5-.3.7-.3h.5c.2 0 .4 0 .6.5l.9 2.1c.1.2.1.4 0 .6l-.4.6-.4.5c-.1.1-.3.3-.1.6.2.3.8 1.4 1.8 2.2 1.2 1.1 2.3 1.5 2.6 1.6.3.1.5.1.7-.1l1-1.2c.2-.3.4-.2.7-.1l2.1 1c.3.2.5.3.6.4 0 .1 0 .7-.2 1.2z"/></svg></a>';
@@ -2052,6 +2055,31 @@ function bindView() {
           toast("Não consegui salvar: " + friendlyError(err));
           render();
         });
+    });
+  });
+  document.querySelectorAll("[data-client-note]").forEach(function (input) {
+    input.addEventListener("change", function () {
+      var c = state.data.contacts.filter(function (x) { return x.id === input.getAttribute("data-client-note"); })[0];
+      if (!c || state.busy) { render(); return; }
+      var note = input.value.trim();
+      if (note === (c.note || "")) return;
+      state.busy = true;
+      input.disabled = true;
+      sb.from("clients").update({ note: note }).eq("id", c.id)
+        .then(function (res) {
+          state.busy = false;
+          if (res.error) { toast("Não consegui salvar a observação: " + friendlyError(res.error)); render(); return; }
+          c.note = note;
+          toast("Observação salva.");
+          render();
+        }, function (err) {
+          state.busy = false;
+          toast("Não consegui salvar a observação: " + friendlyError(err));
+          render();
+        });
+    });
+    input.addEventListener("keydown", function (ev) {
+      if (ev.key === "Enter") { ev.preventDefault(); input.blur(); }
     });
   });
   document.querySelectorAll("[data-edit-form]").forEach(function (form) {

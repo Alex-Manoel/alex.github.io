@@ -211,18 +211,24 @@ nav.mainnav svg { width: 21px; height: 21px; flex: none; }
 }
 .filters button.active { background: var(--brand); border-color: var(--brand); color: var(--brand-ink); }
 .client-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto auto;
-  gap: 0.6rem;
-  align-items: center;
-  padding: 0.65rem 0;
+  padding: 0.8rem 0;
   border-bottom: 1px solid var(--line);
 }
 .client-row:last-child { border-bottom: none; }
-.client-row .info { grid-column: 1 / -1; min-width: 0; }
+.client-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 0.75rem; }
+.client-row .info { min-width: 0; }
 .client-row .info b { display: block; overflow-wrap: normal; }
-.client-row .info span { display: block; }
-.client-row select { width: 100%; min-width: 0; min-height: 2.5rem; padding: 0.35rem 0.4rem; font-size: 0.85rem; }
+.client-row .info span { display: block; margin-top: 0.15rem; }
+.client-row select.status-chip {
+  width: auto; flex: none; min-height: 2.2rem; padding: 0.3rem 1.6rem 0.3rem 0.8rem;
+  font-size: 0.85rem; font-weight: 600; border-radius: 999px;
+}
+.client-note-row { display: flex; gap: 0.5rem; align-items: stretch; margin-top: 0.55rem; flex-wrap: wrap; }
+.client-note {
+  flex: 1 1 220px; min-width: 0; min-height: 2.5rem; padding: 0.45rem 0.75rem;
+  border-style: dashed; font-size: 0.9rem;
+}
+.client-note.empty-note { color: var(--muted); }
 .icon-btn {
   width: 2.5rem; height: 2.5rem; flex: none; border-radius: 10px;
   border: 1px solid var(--line); background: var(--surface); color: var(--muted);
