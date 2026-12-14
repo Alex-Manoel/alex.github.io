@@ -321,6 +321,7 @@ var state = {
   clientSearch: "",
   clientFilter: "todos",
   editingClientId: null,
+  statusMenuId: null,
   importText: "",
   importAlready: false,
   authMode: "entrar",
@@ -1497,11 +1498,21 @@ function viewClients() {
       if (followupDue(c)) html += " · retorno vencido";
       else if (c.status === "enviado" && c.followupAt) html += " · retorno " + fmtDate(c.followupAt);
       html += "</span></div>";
-      html += '<select class="status-chip status-' + esc(c.status) + '" data-client-status="' + esc(c.id) + '" aria-label="Status de ' + esc(c.name || c.phone) + '">';
-      Object.keys(STATUS_LABEL).forEach(function (k) {
-        html += '<option value="' + k + '"' + (c.status === k ? " selected" : "") + ">" + STATUS_LABEL[k] + "</option>";
-      });
-      html += "</select></div>";
+      html += '<div class="status-wrap">';
+      html += '<button type="button" class="status-chip status-' + esc(c.status) + '" data-action="status-menu" data-id="' + esc(c.id) +
+        '" aria-haspopup="listbox" aria-expanded="' + (state.statusMenuId === c.id) + '" aria-label="Status de ' + esc(c.name || c.phone) + '">' +
+        esc(STATUS_LABEL[c.status]) + "</button>";
+      if (state.statusMenuId === c.id) {
+        html += '<div class="status-menu" role="listbox">';
+        Object.keys(STATUS_LABEL).forEach(function (k) {
+          html += '<button type="button" class="status-option status-' + k + (c.status === k ? " current" : "") +
+            '" data-action="status-pick" data-id="' + esc(c.id) + '" data-status="' + k + '" role="option" aria-selected="' + (c.status === k) + '">' +
+            '<span class="status-dot"></span>' + STATUS_LABEL[k] +
+            (c.status === k ? '<span class="status-check">✓</span>' : "") + "</button>";
+        });
+        html += "</div>";
+      }
+      html += "</div></div>";
       html += '<div class="client-note-row">';
       html += '<input class="client-note' + (c.note ? "" : " empty-note") + '" data-client-note="' + esc(c.id) +
         '" value="' + esc(c.note) + '" placeholder="✎ Sem observação — clique para adicionar" aria-label="Observação de ' + esc(c.name || c.phone) + '">';
@@ -2038,25 +2049,6 @@ function bindView() {
     var again = document.getElementById("client-search");
     if (again) { again.focus(); try { again.setSelectionRange(pos, pos); } catch (e) {} }
   });
-  document.querySelectorAll("[data-client-status]").forEach(function (sel) {
-    sel.addEventListener("change", function () {
-      var c = state.data.contacts.filter(function (x) { return x.id === sel.getAttribute("data-client-status"); })[0];
-      if (!c || state.busy) { render(); return; }
-      state.busy = true;
-      sel.disabled = true;
-      markStatus(c, sel.value)
-        .then(function () {
-          state.busy = false;
-          toast((c.name || formatPhone(c.phone)) + " → " + STATUS_LABEL[sel.value]);
-          render();
-        })
-        .catch(function (err) {
-          state.busy = false;
-          toast("Não consegui salvar: " + friendlyError(err));
-          render();
-        });
-    });
-  });
   document.querySelectorAll("[data-client-note]").forEach(function (input) {
     input.addEventListener("change", function () {
       var c = state.data.contacts.filter(function (x) { return x.id === input.getAttribute("data-client-note"); })[0];
@@ -2342,6 +2334,10 @@ function bindView() {
 
 // ---------------- global actions ----------------
 document.addEventListener("click", function (ev) {
+  if (state.statusMenuId && !(ev.target.closest && ev.target.closest(".status-wrap"))) {
+    state.statusMenuId = null;
+    render();
+  }
   var el = ev.target.closest ? ev.target.closest("[data-action]") : null;
   if (!el) return;
   var action = el.getAttribute("data-action");
@@ -2537,6 +2533,29 @@ document.addEventListener("click", function (ev) {
       });
   }
   else if (action === "client-filter") { state.clientFilter = el.getAttribute("data-filter"); render(); }
+  else if (action === "status-menu") {
+    var sid = el.getAttribute("data-id");
+    state.statusMenuId = state.statusMenuId === sid ? null : sid;
+    render();
+  }
+  else if (action === "status-pick") {
+    var pc = state.data.contacts.filter(function (x) { return x.id === el.getAttribute("data-id"); })[0];
+    var newStatus = el.getAttribute("data-status");
+    state.statusMenuId = null;
+    if (!pc || state.busy || pc.status === newStatus) { render(); return; }
+    state.busy = true;
+    markStatus(pc, newStatus)
+      .then(function () {
+        state.busy = false;
+        toast((pc.name || formatPhone(pc.phone)) + " → " + STATUS_LABEL[newStatus]);
+        render();
+      })
+      .catch(function (err) {
+        state.busy = false;
+        toast("Não consegui salvar: " + friendlyError(err));
+        render();
+      });
+  }
   else if (action === "edit-client") {
     state.editingClientId = state.editingClientId === el.getAttribute("data-id") ? null : el.getAttribute("data-id");
     render();
