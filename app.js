@@ -1497,7 +1497,7 @@ function viewClients() {
       if (followupDue(c)) html += " · retorno vencido";
       else if (c.status === "enviado" && c.followupAt) html += " · retorno " + fmtDate(c.followupAt);
       html += "</span></div>";
-      html += '<select class="status-chip" data-client-status="' + esc(c.id) + '" aria-label="Status de ' + esc(c.name || c.phone) + '">';
+      html += '<select class="status-chip status-' + esc(c.status) + '" data-client-status="' + esc(c.id) + '" aria-label="Status de ' + esc(c.name || c.phone) + '">';
       Object.keys(STATUS_LABEL).forEach(function (k) {
         html += '<option value="' + k + '"' + (c.status === k ? " selected" : "") + ">" + STATUS_LABEL[k] + "</option>";
       });
