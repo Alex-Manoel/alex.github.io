@@ -813,7 +813,7 @@ function profileDisplayName(profile) {
 }
 function managerSelectedIds() {
   if (!state.manager) return [];
-  var all = state.manager.profiles.map(function (p) { return p.id; });
+  var all = state.manager.profiles.filter(function (p) { return p.role !== "admin"; }).map(function (p) { return p.id; });
   if (!state.managerSelectedOwners) return all;
   return all.filter(function (id) { return state.managerSelectedOwners[id]; });
 }
@@ -889,7 +889,7 @@ function managerTransferControls(client) {
   var html = '<div class="manager-transfer">';
   html += '<select data-manager-target="' + esc(client.id) + '" aria-label="Transferir ' +
     esc(client.name || formatPhone(client.phone)) + ' para">';
-  state.manager.profiles.forEach(function (profile) {
+  state.manager.profiles.filter(function (profile) { return profile.role !== "admin" || profile.id === client.ownerId; }).forEach(function (profile) {
     html += '<option value="' + esc(profile.id) + '"' +
       (profile.id === client.ownerId ? " selected" : "") + ">" +
       esc(profileDisplayName(profile)) + "</option>";
@@ -1118,7 +1118,7 @@ function viewManager() {
   html += '<section class="card"><h2>Importar e distribuir sem duplicar</h2>';
   html += '<p class="small muted">Cole a lista ou envie CSV/TXT. Telefones que já estiverem com qualquer pessoa da equipe são pulados. Com várias pessoas marcadas, a distribuição é em rodízio, um cliente para cada uma; com uma só marcada, vai tudo para ela.</p>';
   html += '<fieldset class="manager-fieldset"><legend>Quem recebe os clientes</legend>';
-  profiles.forEach(function (profile) {
+  profiles.filter(function (profile) { return profile.role !== "admin"; }).forEach(function (profile) {
     var checked = selectedIds.indexOf(profile.id) !== -1;
     html += '<label class="checkline"><input type="checkbox" data-manager-owner="' +
       esc(profile.id) + '"' + (checked ? " checked" : "") + "><span><b>" +
