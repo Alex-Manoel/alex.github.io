@@ -1386,6 +1386,14 @@ function viewQueue() {
     '<textarea id="queue-message" rows="5">' + esc(msg) + "</textarea></label>";
   html += '<a class="btn btn-wa" id="wa-main" href="' + esc(main.href) + '"' +
     (main.target ? ' target="' + main.target + '" rel="noopener"' : "") + ">Abrir no WhatsApp</a>";
+  if (!isMobile()) {
+    // Para computador sem o app do WhatsApp instalado (ex.: PC da loja,
+    // onde não dá para instalar programas): abre o WhatsApp Web na mesma
+    // aba de sempre e já copia a mensagem, para colar na conversa.
+    html += '<a class="btn" id="wa-main-web" data-action="copy-message" href="' +
+      esc(waWebLink(contact.phone, msg)) +
+      '" target="fila-whatsapp-web" rel="noopener">Abrir no WhatsApp Web (copia a mensagem)</a>';
+  }
   html += '<div class="altlinks">';
   html += '<a id="wa-alt-me" href="' + esc(waMeLink(contact.phone, msg)) + '" target="_blank" rel="noopener">Link alternativo (wa.me)</a>';
   html += '<a id="wa-alt-api" href="' + esc(waApiLink(contact.phone, msg)) + '" target="_blank" rel="noopener">Alternativo 2 (api.whatsapp.com)</a>';
@@ -1418,6 +1426,8 @@ function refreshQueueLinks() {
     if (main.target) { mainEl.target = main.target; mainEl.rel = "noopener"; }
     else mainEl.removeAttribute("target");
   }
+  var webMain = document.getElementById("wa-main-web");
+  if (webMain) webMain.href = waWebLink(contact.phone, msg);
   var me = document.getElementById("wa-alt-me");
   var api = document.getElementById("wa-alt-api");
   var web = document.getElementById("wa-alt-web");
