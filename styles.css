@@ -252,9 +252,9 @@ nav.mainnav svg { width: 21px; height: 21px; flex: none; }
 .client-row .status-chip.status-respondeu { color: #ffc46b; border-color: rgba(255,196,107,0.45); background-color: rgba(255,196,107,0.10); }
 .client-row .status-chip.status-comprou { color: #4ade80; border-color: rgba(74,222,128,0.45); background-color: rgba(74,222,128,0.10); }
 .client-row .status-chip.status-nao_quer { color: #ff8a8a; border-color: rgba(255,138,138,0.45); background-color: rgba(255,138,138,0.10); width: 10.6rem; }
-.client-note-row { display: flex; gap: 0.5rem; align-items: stretch; margin-top: 0.55rem; flex-wrap: wrap; }
+.client-note-row { display: flex; gap: 0.5rem; align-items: stretch; margin-top: 0.55rem; flex-wrap: nowrap; }
 .client-note {
-  flex: 1 1 220px; min-width: 0; min-height: 2.5rem; padding: 0.45rem 0.75rem;
+  flex: 1 1 auto; min-width: 0; min-height: 2.5rem; padding: 0.45rem 0.75rem;
   border-style: dashed; font-size: 0.9rem;
 }
 .client-note.empty-note { color: var(--muted); }
@@ -402,3 +402,10 @@ label.manager-role-field { margin-bottom: 0; }
 .pagination { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; margin-top: 0.9rem; flex-wrap: wrap; }
 .pagination .btn { padding: 0.5rem 1rem; }
 .pagination .btn[disabled] { opacity: 0.4; pointer-events: none; }
+
+@media (max-width: 719px) {
+  .client-row .status-chip { width: 8.2rem; padding-left: 1.45rem; padding-right: 1.6rem; font-size: 0.84rem; }
+  .client-row .status-chip.status-nao_quer { width: 9.6rem; }
+  .client-note-row .icon-btn { width: 2.5rem; height: auto; min-height: 2.5rem; }
+  .client-note { font-size: 0.85rem; padding: 0.45rem 0.6rem; }
+}
