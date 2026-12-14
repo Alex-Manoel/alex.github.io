@@ -1279,10 +1279,10 @@ function render() {
   html += "</main>";
   var sub = [roleLabel(state.profile.role), (state.data.settings.storeName || "").trim()].filter(Boolean).join(" · ");
   html += '<footer class="profilebar"><div class="profilebar-inner">';
-  html += '<span class="avatar" aria-hidden="true">' + esc(displayName().charAt(0).toUpperCase()) + "</span>";
+  html += '<span class="profile-left"><span class="avatar" aria-hidden="true">' + esc(displayName().charAt(0).toUpperCase()) + "</span>";
   html += '<span class="who-wrap"><span class="who">' + esc(displayName()) + "</span>" +
-    (sub ? '<span class="who-sub">' + esc(sub) + "</span>" : "") + "</span>";
-  html += '<span class="spacer"></span>';
+    (sub ? '<span class="who-sub">' + esc(sub) + "</span>" : "") + "</span></span>";
+  html += '<span class="brand-center"><img src="./favicon.svg" alt="" width="34" height="34" /><span class="brand-name">Fila de Mensagens</span></span>';
   html += '<button class="btn logout-button" data-action="logout">Sair</button>';
   html += "</div></footer>";
   document.getElementById("app").innerHTML = html;

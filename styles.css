@@ -155,21 +155,18 @@ button:focus-visible, .btn:focus-visible, a:focus-visible, summary:focus-visible
   background: var(--surface); border-bottom: 1px solid var(--line);
 }
 .profilebar-inner {
-  max-width: 760px; margin: 0 auto; padding: 0.55rem 1rem;
-  display: flex; align-items: center; gap: 0.6rem;
+  max-width: none; margin: 0; padding: 0.55rem 1rem;
+  display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 0.6rem;
 }
+.profile-left { display: flex; align-items: center; gap: 0.6rem; min-width: 0; justify-self: start; }
+.brand-center { display: flex; align-items: center; gap: 0.55rem; justify-self: center; font-weight: 800; white-space: nowrap; }
+.brand-center img { border-radius: 9px; display: block; }
+.profilebar .logout-button { justify-self: end; }
 .profilebar .who-wrap { display: flex; flex-direction: column; min-width: 0; }
 .profilebar .who { font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .profilebar .who-sub { font-size: 0.78rem; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .profilebar .spacer { flex: 1; }
 .profilebar .logout-button { flex: none; white-space: nowrap; }
-@media (min-width: 720px) {
-  .profilebar {
-    order: 0; position: fixed; left: 0; right: 0; top: auto; bottom: 0;
-    border-bottom: none; border-top: 1px solid var(--line);
-    padding-bottom: max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px));
-  }
-}
 nav.mainnav {
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 20;
   background: var(--surface); border-top: 1px solid var(--line);
@@ -185,8 +182,7 @@ nav.mainnav button span { max-width: 100%; overflow: hidden; text-overflow: elli
 nav.mainnav button.active { color: var(--brand); }
 nav.mainnav svg { width: 21px; height: 21px; flex: none; }
 @media (min-width: 720px) {
-  nav.mainnav { position: sticky; top: 0; bottom: auto; border-top: none; border-bottom: 1px solid var(--line); padding-bottom: 0; }
-  nav.mainnav button { flex-direction: row; justify-content: center; font-size: 0.92rem; min-height: 2.9rem; }
+  nav.mainnav button { flex-direction: row; justify-content: center; gap: 6px; font-size: 0.92rem; min-height: 3.2rem; }
 }
 
 /* Stats */
@@ -418,3 +414,5 @@ label.manager-role-field { margin-bottom: 0; }
   .client-note-row .icon-btn { width: 2.5rem; height: auto; min-height: 2.5rem; }
   .client-note { font-size: 0.85rem; padding: 0.45rem 0.6rem; }
 }
+
+@media (max-width: 719px) { .brand-name { display: none; } }
