@@ -1065,11 +1065,11 @@ function viewManager() {
     '<button class="btn" data-action="manager-refresh"' +
     (state.managerLoading ? " disabled" : "") + ">" +
     (state.managerLoading ? "Atualizando…" : "Atualizar") + "</button></div>";
-  html += '<p class="small muted">Números de cada pessoa da equipe (ADM, Gestor, Vendedor e Crediário). Conversão = compras do mês ÷ contatados no mês.' +
+  html += '<p class="small muted">Números de cada pessoa da equipe (Gestor, Vendedor e Crediário). Conversão = compras do mês ÷ contatados no mês.' +
     (canUseAdminControls() ? " Como ADM, você pode mudar cargos e entrar em qualquer perfil." : " Como Gestor, você distribui e transfere clientes, mas não muda cargos nem entra em perfil alheio.") +
     "</p>";
   html += '<div class="manager-sellers">';
-  profiles.forEach(function (profile) {
+  profiles.filter(function (profile) { return profile.role !== "admin"; }).forEach(function (profile) {
     var s = managerStatsFor(profile);
     html += '<article class="manager-seller">';
     html += '<div class="row"><b class="grow">' + esc(profileDisplayName(profile)) + "</b>" +
