@@ -154,14 +154,17 @@ function waMeLink(phone, msg) {
 function waWebLink(phone, msg) {
   return "https://web.whatsapp.com/send?phone=" + waPhone(phone) + "&text=" + encodeURIComponent(msg);
 }
-// Botão principal: no PC, wa.me em nova aba — é o link oficial de
-// "clique para conversar" e abre a conversa do cliente. O caminho
-// web.whatsapp.com/send abria só o WhatsApp, sem entrar na conversa.
-// No celular, api.whatsapp.com.
+// Botão principal: no PC, direto no WhatsApp Web, sem a tela
+// intermediária do wa.me ("Abrir app / Continuar para o WhatsApp Web").
+// O target tem nome fixo para o navegador reutilizar sempre a mesma aba
+// do WhatsApp Web já aberta, só trocando a conversa e o texto — em vez
+// de abrir uma guia nova a cada cliente (o que fazia o WhatsApp Web
+// mostrar a tela inicial em vez da conversa). No celular,
+// api.whatsapp.com.
 function waMainLink(phone, msg) {
   return isMobile()
-    ? { href: waApiLink(phone, msg), newTab: false }
-    : { href: waMeLink(phone, msg), newTab: true };
+    ? { href: waApiLink(phone, msg), target: null }
+    : { href: waWebLink(phone, msg), target: "fila-whatsapp-web" };
 }
 
 // ---------------- list parsing ----------------
@@ -1376,7 +1379,7 @@ function viewQueue() {
   html += '<label class="field"><span>Mensagem (pode editar antes de enviar)</span>' +
     '<textarea id="queue-message" rows="5">' + esc(msg) + "</textarea></label>";
   html += '<a class="btn btn-wa" id="wa-main" href="' + esc(main.href) + '"' +
-    (main.newTab ? ' target="_blank" rel="noopener"' : "") + ">Abrir no WhatsApp</a>";
+    (main.target ? ' target="' + main.target + '" rel="noopener"' : "") + ">Abrir no WhatsApp</a>";
   html += '<div class="altlinks">';
   html += '<a id="wa-alt-me" href="' + esc(waMeLink(contact.phone, msg)) + '" target="_blank" rel="noopener">Link alternativo (wa.me)</a>';
   html += '<a id="wa-alt-api" href="' + esc(waApiLink(contact.phone, msg)) + '" target="_blank" rel="noopener">Alternativo 2 (api.whatsapp.com)</a>';
@@ -1406,7 +1409,7 @@ function refreshQueueLinks() {
   var mainEl = document.getElementById("wa-main");
   if (mainEl) {
     mainEl.href = main.href;
-    if (main.newTab) { mainEl.target = "_blank"; mainEl.rel = "noopener"; }
+    if (main.target) { mainEl.target = main.target; mainEl.rel = "noopener"; }
     else mainEl.removeAttribute("target");
   }
   var me = document.getElementById("wa-alt-me");
@@ -1503,7 +1506,7 @@ function viewClients() {
         html += '<option value="' + k + '"' + (c.status === k ? " selected" : "") + ">" + STATUS_LABEL[k] + "</option>";
       });
       html += "</select>";
-      html += '<a class="icon-btn" href="' + esc(main.href) + '"' + (main.newTab ? ' target="_blank" rel="noopener"' : "") +
+      html += '<a class="icon-btn" href="' + esc(main.href) + '"' + (main.target ? ' target="' + main.target + '" rel="noopener"' : "") +
         ' aria-label="Abrir WhatsApp de ' + esc(c.name || c.phone) + '" title="Abrir no WhatsApp">' +
         '<svg viewBox="0 0 24 24" width="20" height="20" fill="var(--wa)"><path d="M12 2a10 10 0 0 0-8.6 15.1L2 22l5.1-1.3A10 10 0 1 0 12 2zm5.4 14.1c-.2.6-1.3 1.2-1.8 1.2-.5.1-1 .2-3.4-.7-2.9-1.2-4.7-4.1-4.9-4.3-.1-.2-1.1-1.5-1.1-2.9s.7-2 1-2.3c.2-.3.5-.3.7-.3h.5c.2 0 .4 0 .6.5l.9 2.1c.1.2.1.4 0 .6l-.4.6-.4.5c-.1.1-.3.3-.1.6.2.3.8 1.4 1.8 2.2 1.2 1.1 2.3 1.5 2.6 1.6.3.1.5.1.7-.1l1-1.2c.2-.3.4-.2.7-.1l2.1 1c.3.2.5.3.6.4 0 .1 0 .7-.2 1.2z"/></svg></a>';
       html += '<button class="icon-btn" data-action="edit-client" data-id="' + esc(c.id) + '" aria-label="Editar ' + esc(c.name || c.phone) + '" title="Editar">✎</button>';
