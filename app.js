@@ -152,7 +152,11 @@ function waMeLink(phone, msg) {
   return "https://wa.me/" + waPhone(phone) + "?text=" + encodeURIComponent(msg);
 }
 function waWebLink(phone, msg) {
-  return "https://web.whatsapp.com/send?phone=" + waPhone(phone) + "&text=" + encodeURIComponent(msg);
+  // Mesmo formato do botão "Continuar para o WhatsApp Web" da página
+  // oficial do wa.me (com barra no fim e os parâmetros type/app_absent).
+  // Sem isso, o WhatsApp Web abria na tela inicial, sem entrar na conversa.
+  return "https://web.whatsapp.com/send/?phone=" + waPhone(phone) +
+    "&text=" + encodeURIComponent(msg) + "&type=phone_number&app_absent=0";
 }
 // Botão principal: no PC, direto no WhatsApp Web, sem a tela
 // intermediária do wa.me ("Abrir app / Continuar para o WhatsApp Web").
