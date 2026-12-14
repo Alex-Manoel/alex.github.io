@@ -142,21 +142,26 @@ function renderTemplate(body, contact, settings) {
     .trim();
 }
 function isMobile() { return /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent); }
+function waPhone(phone) {
+  return normalizePhone(phone) || String(phone || "").replace(/\D/g, "");
+}
 function waApiLink(phone, msg) {
-  return "https://api.whatsapp.com/send?phone=" + phone + "&text=" + encodeURIComponent(msg);
+  return "https://api.whatsapp.com/send?phone=" + waPhone(phone) + "&text=" + encodeURIComponent(msg);
 }
 function waMeLink(phone, msg) {
-  return "https://wa.me/" + phone + "?text=" + encodeURIComponent(msg);
+  return "https://wa.me/" + waPhone(phone) + "?text=" + encodeURIComponent(msg);
 }
 function waWebLink(phone, msg) {
-  return "https://web.whatsapp.com/send?phone=" + phone + "&text=" + encodeURIComponent(msg);
+  return "https://web.whatsapp.com/send?phone=" + waPhone(phone) + "&text=" + encodeURIComponent(msg);
 }
-// Botão principal: no PC, WhatsApp Web em nova aba (emojis intactos,
-// sem passar pelo app de desktop); no celular, api.whatsapp.com.
+// Botão principal: no PC, wa.me em nova aba — é o link oficial de
+// "clique para conversar" e abre a conversa do cliente. O caminho
+// web.whatsapp.com/send abria só o WhatsApp, sem entrar na conversa.
+// No celular, api.whatsapp.com.
 function waMainLink(phone, msg) {
   return isMobile()
     ? { href: waApiLink(phone, msg), newTab: false }
-    : { href: waWebLink(phone, msg), newTab: true };
+    : { href: waMeLink(phone, msg), newTab: true };
 }
 
 // ---------------- list parsing ----------------
