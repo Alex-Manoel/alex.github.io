@@ -399,7 +399,9 @@ label.manager-role-field { margin-bottom: 0; }
 .status-option.status-comprou { color: #4ade80; }
 .status-option.status-nao_quer { color: #ff8a8a; }
 
-.pagination { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; margin-top: 0.9rem; flex-wrap: wrap; }
+.pagination { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem 0.6rem; align-items: center; margin-top: 0.9rem; }
+.pagination .btn { width: 100%; }
+.pagination-info { grid-column: 1 / -1; order: -1; text-align: center; }
 .pagination .btn { padding: 0.5rem 1rem; }
 .pagination .btn[disabled] { opacity: 0.4; pointer-events: none; }
 
