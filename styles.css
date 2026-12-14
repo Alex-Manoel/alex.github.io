@@ -43,7 +43,7 @@ textarea, select {
 }
 textarea { resize: vertical; }
 input:focus, textarea:focus, select:focus { outline: 2px solid var(--brand); outline-offset: 1px; border-color: transparent; }
-label.field { display: block; margin-bottom: 0.9rem; }
+label.field, div.field { display: block; margin-bottom: 0.9rem; }
 label.field > span { display: block; font-size: 0.85rem; font-weight: 600; margin-bottom: 0.3rem; color: var(--muted); }
 .wrap { max-width: 760px; margin: 0 auto; padding: 1rem 1rem 6.5rem; }
 @media (min-width: 720px) { .wrap { padding-bottom: 2.5rem; } }
@@ -68,7 +68,7 @@ h2 { font-size: 1.05rem; margin: 0 0 0.6rem; }
 .btn:active { transform: translateY(1px); }
 
 /* Hover: levanta de leve, clareia a borda e ganha sombra */
-button, .btn, .icon-btn, summary, select, .altlinks a {
+button, .btn, .icon-btn, summary, select {
   transition: background-color .16s ease, border-color .16s ease, color .16s ease,
     transform .16s ease, box-shadow .16s ease, filter .16s ease;
 }
@@ -91,7 +91,6 @@ button, .btn, .icon-btn, summary, select, .altlinks a {
   .btn-ghost:hover { background: var(--surface-2); border-color: var(--line); color: var(--ink); }
   nav.mainnav button:hover { color: var(--ink); background: var(--surface-2); }
   nav.mainnav button.active:hover { color: #ffffff; }
-  .altlinks a:hover { color: #ffffff; text-decoration: underline; }
   select:hover { border-color: var(--line-strong); }
   summary:hover { color: #ffffff; }
 }
@@ -194,8 +193,10 @@ nav.mainnav svg { width: 21px; height: 21px; flex: none; }
 .status-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; margin-top: 0.75rem; }
 .status-grid .btn { padding: 0.7rem 0.5rem; }
 .btn-sent { background: var(--brand-soft); border-color: var(--brand); color: var(--brand); }
-.altlinks { display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; margin-top: 0.6rem; }
-.altlinks a { color: var(--brand); font-size: 0.88rem; font-weight: 600; padding: 0.35rem 0; display: inline-block; }
+.btn-alt { width: 100%; margin-top: 0.55rem; padding: 0.7rem 1rem; color: var(--muted); }
+.field-head { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; margin-bottom: 0.3rem; }
+.field-head > span { font-size: 0.85rem; font-weight: 600; color: var(--muted); }
+.btn-copy { padding: 0.32rem 0.7rem; font-size: 0.82rem; border-radius: 999px; }
 .varbtns { display: flex; flex-wrap: wrap; gap: 0.4rem; margin: 0.45rem 0; }
 .varbtns button {
   border: 1px dashed var(--brand); color: var(--brand); background: transparent;

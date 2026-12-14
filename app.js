@@ -1382,27 +1382,13 @@ function viewQueue() {
     html += '<option value="' + esc(t.id) + '"' + (t.id === activeTemplate().id ? " selected" : "") + ">" + esc(t.name) + "</option>";
   });
   html += "</select></label>";
-  html += '<label class="field"><span>Mensagem (pode editar antes de enviar)</span>' +
-    '<textarea id="queue-message" rows="5">' + esc(msg) + "</textarea></label>";
+  html += '<div class="field"><div class="field-head"><span>Mensagem (pode editar antes de enviar)</span>' +
+    '<button type="button" class="btn btn-copy" data-action="copy-message">Copiar mensagem</button></div>' +
+    '<textarea id="queue-message" rows="5">' + esc(msg) + "</textarea></div>";
   html += '<a class="btn btn-wa" id="wa-main" href="' + esc(main.href) + '"' +
     (main.target ? ' target="' + main.target + '" rel="noopener"' : "") + ">Abrir no WhatsApp</a>";
-  if (!isMobile()) {
-    // Para computador sem o app do WhatsApp instalado (ex.: PC da loja,
-    // onde não dá para instalar programas): abre o WhatsApp Web na mesma
-    // aba de sempre e já copia a mensagem, para colar na conversa.
-    html += '<a class="btn" id="wa-main-web" data-action="copy-message" href="' +
-      esc(waWebLink(contact.phone, msg)) +
-      '" target="fila-whatsapp-web" rel="noopener">Abrir no WhatsApp Web (copia a mensagem)</a>';
-  }
-  html += '<div class="altlinks">';
-  html += '<a id="wa-alt-me" href="' + esc(waMeLink(contact.phone, msg)) + '" target="_blank" rel="noopener">Link alternativo (wa.me)</a>';
-  html += '<a id="wa-alt-api" href="' + esc(waApiLink(contact.phone, msg)) + '" target="_blank" rel="noopener">Alternativo 2 (api.whatsapp.com)</a>';
-  html += '<a id="wa-alt-web" href="' + esc(waWebLink(contact.phone, msg)) + '" target="_blank" rel="noopener">WhatsApp Web</a>';
-  html += "</div>";
-  html += '<div class="row space-top-sm">';
-  html += '<button class="btn grow" data-action="copy-message">Copiar mensagem</button>';
-  html += '<button class="btn grow" data-action="copy-number">Copiar número</button>';
-  html += "</div>";
+  html += '<a class="btn btn-alt" id="wa-alt-me" href="' + esc(waMeLink(contact.phone, msg)) +
+    '" target="_blank" rel="noopener">Link alternativo (wa.me)</a>';
   html += '<div class="status-grid">';
   html += '<button class="btn btn-sent" data-action="mark" data-status="enviado">✓ Enviado</button>';
   html += '<button class="btn" data-action="mark" data-status="respondeu">💬 Respondeu</button>';
@@ -1426,14 +1412,8 @@ function refreshQueueLinks() {
     if (main.target) { mainEl.target = main.target; mainEl.rel = "noopener"; }
     else mainEl.removeAttribute("target");
   }
-  var webMain = document.getElementById("wa-main-web");
-  if (webMain) webMain.href = waWebLink(contact.phone, msg);
   var me = document.getElementById("wa-alt-me");
-  var api = document.getElementById("wa-alt-api");
-  var web = document.getElementById("wa-alt-web");
   if (me) me.href = waMeLink(contact.phone, msg);
-  if (api) api.href = waApiLink(contact.phone, msg);
-  if (web) web.href = waWebLink(contact.phone, msg);
 }
 
 // Marca status gravando no Supabase. Só muda a tela depois que o banco
