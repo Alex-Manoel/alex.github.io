@@ -415,4 +415,4 @@ label.manager-role-field { margin-bottom: 0; }
   .client-note { font-size: 0.85rem; padding: 0.45rem 0.6rem; }
 }
 
-@media (max-width: 719px) { .brand-name { display: none; } }
+@media (max-width: 719px) { .brand-center { display: none; } .profilebar-inner { grid-template-columns: 1fr auto; } }
