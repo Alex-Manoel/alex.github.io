@@ -637,17 +637,24 @@ function handleSession(session) {
 }
 
 // ---------------- auth ----------------
-var WA_SVG = '<svg viewBox="0 0 24 24" width="30" height="30" fill="#fff" aria-hidden="true"><path d="M12 2a10 10 0 0 0-8.6 15.1L2 22l5.1-1.3A10 10 0 1 0 12 2zm5.4 14.1c-.2.6-1.3 1.2-1.8 1.2-.5.1-1 .2-3.4-.7-2.9-1.2-4.7-4.1-4.9-4.3-.1-.2-1.1-1.5-1.1-2.9s.7-2 1-2.3c.2-.3.5-.3.7-.3h.5c.2 0 .4 0 .6.5l.9 2.1c.1.2.1.4 0 .6l-.4.6-.4.5c-.1.1-.3.3-.1.6.2.3.8 1.4 1.8 2.2 1.2 1.1 2.3 1.5 2.6 1.6.3.1.5.1.7-.1l1-1.2c.2-.3.4-.2.7-.1l2.1 1c.3.2.5.3.6.4 0 .1 0 .7-.2 1.2z"/></svg>';
+var LOGO_SVG = '<svg viewBox="0 0 64 64" width="76" height="76" aria-hidden="true">' +
+  '<rect x="22" y="6" width="34" height="26" rx="9" fill="#464646"/>' +
+  '<rect x="17" y="11" width="34" height="26" rx="9" fill="#696969"/>' +
+  '<path d="M15 11h22a9 9 0 0 1 9 9v12a9 9 0 0 1-9 9H27l-12 12V41a9 9 0 0 1-9-9V20a9 9 0 0 1 9-9z" fill="#f0f0f0"/>' +
+  '<rect x="17" y="20" width="20" height="5" rx="2.5" fill="#191919"/>' +
+  '<rect x="17" y="29" width="14" height="5" rx="2.5" fill="#191919"/>' +
+  '<circle cx="46" cy="44" r="11" fill="#25d366"/>' +
+  '<path d="M40.5 44.5l3.8 3.8 7-8" fill="none" stroke="#0a2814" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
 function renderLoading() {
   document.getElementById("app").innerHTML =
-    '<div class="auth"><div class="logo">' + WA_SVG + "</div>" +
+    '<div class="auth"><div class="logo">' + LOGO_SVG + "</div>" +
     "<h1>Fila de Mensagens</h1>" +
     '<div class="loading-box"><div class="spinner"></div><p>Carregando sua base…</p></div></div>';
 }
 function renderLoadError() {
   document.getElementById("app").innerHTML =
-    '<div class="auth"><div class="logo">' + WA_SVG + "</div>" +
+    '<div class="auth"><div class="logo">' + LOGO_SVG + "</div>" +
     "<h1>Fila de Mensagens</h1>" +
     '<div class="notice error"><b>Não consegui carregar seus dados.</b><br>' + esc(state.loadError) + "</div>" +
     '<button class="btn btn-primary full-width" data-action="retry-load">Tentar de novo</button>' +
@@ -657,7 +664,7 @@ function renderLoadError() {
 function renderAuth() {
   var mode = state.authMode;
   var html = '<div class="auth">';
-  html += '<div class="logo">' + WA_SVG + "</div>";
+  html += '<div class="logo">' + LOGO_SVG + "</div>";
   html += "<h1>Fila de Mensagens</h1>";
   html += '<p class="muted">Prospecção de clientes pelo WhatsApp, um por vez, com mensagem pronta. Cada vendedor tem sua própria base, fila, modelos e meta — guardados na nuvem, acessíveis de qualquer aparelho.</p>';
   if (configError) html += '<div class="notice error">' + esc(configError) + "</div>";
@@ -1208,7 +1215,7 @@ var NAV = [
 ];
 
 function renderRecovery() {
-  var html = '<div class="auth"><div class="logo">' + WA_SVG + "</div>";
+  var html = '<div class="auth"><div class="logo">' + LOGO_SVG + "</div>";
   html += "<h1>Nova senha</h1>";
   html += '<p class="muted">Você abriu o link de redefinição enviado para seu e-mail. Escolha a nova senha da sua conta.</p>';
   if (state.authError) html += '<div class="notice error">' + esc(state.authError) + "</div>";
