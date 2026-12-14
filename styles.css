@@ -45,7 +45,7 @@ textarea { resize: vertical; }
 input:focus, textarea:focus, select:focus { outline: 2px solid var(--brand); outline-offset: 1px; border-color: transparent; }
 label.field, div.field { display: block; margin-bottom: 0.9rem; }
 label.field > span { display: block; font-size: 0.85rem; font-weight: 600; margin-bottom: 0.3rem; color: var(--muted); }
-.wrap { max-width: 760px; margin: 0 auto; padding: 1rem 1rem 11rem; }
+.wrap { max-width: 760px; margin: 0 auto; padding: 1rem 1rem 6.5rem; }
 @media (min-width: 720px) { .wrap { padding-bottom: 7rem; } }
 .card {
   background: var(--surface);
@@ -142,10 +142,10 @@ button:focus-visible, .btn:focus-visible, a:focus-visible, summary:focus-visible
 .auth-divider::before, .auth-divider::after { content: ""; flex: 1; border-top: 1px solid var(--line); }
 
 /* App chrome */
+#app { display: flex; flex-direction: column; }
 .profilebar {
-  position: fixed; left: 0; right: 0; z-index: 19;
-  bottom: calc(3.4rem + max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px)));
-  background: var(--surface); border-top: 1px solid var(--line);
+  order: -1; position: sticky; top: 0; z-index: 19;
+  background: var(--surface); border-bottom: 1px solid var(--line);
 }
 .profilebar-inner {
   max-width: 760px; margin: 0 auto; padding: 0.55rem 1rem;
@@ -157,7 +157,11 @@ button:focus-visible, .btn:focus-visible, a:focus-visible, summary:focus-visible
 .profilebar .spacer { flex: 1; }
 .profilebar .logout-button { flex: none; white-space: nowrap; }
 @media (min-width: 720px) {
-  .profilebar { bottom: 0; padding-bottom: max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px)); }
+  .profilebar {
+    order: 0; position: fixed; left: 0; right: 0; top: auto; bottom: 0;
+    border-bottom: none; border-top: 1px solid var(--line);
+    padding-bottom: max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px));
+  }
 }
 nav.mainnav {
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 20;
@@ -263,7 +267,7 @@ nav.mainnav svg { width: 21px; height: 21px; flex: none; }
 .empty .big { font-size: 2rem; margin-bottom: 0.4rem; }
 .toast {
   position: fixed; left: 50%; transform: translateX(-50%);
-  bottom: calc(9.5rem + max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px)));
+  bottom: calc(5.2rem + max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px)));
   background: var(--ink); color: var(--bg); padding: 0.65rem 1.1rem; border-radius: 99px;
   font-weight: 600; font-size: 0.92rem; z-index: 50; box-shadow: var(--shadow);
   opacity: 0; pointer-events: none; transition: opacity 0.2s ease; max-width: 92vw; text-align: center;
