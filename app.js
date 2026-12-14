@@ -975,7 +975,7 @@ function managerListHtml(kind) {
   }).join("");
   if (list.page || list.more) {
     html += '<div class="row">' + (list.page ? pageButton(list.page - 1, "Anterior") : "") +
-      '<span class="small muted">Página ' + (list.page + 1) + "</span>" +
+      '<span class="pagination-info small muted">Página ' + (list.page + 1) + "</span>" +
       (list.more ? pageButton(list.page + 1, "Próxima") : "") + "</div>";
   }
   return html;
@@ -1544,7 +1544,7 @@ function viewClients() {
     if (totalPages > 1) {
       html += '<div class="pagination">';
       html += '<button class="btn" data-action="client-page" data-page="prev"' + (state.clientPage === 0 ? " disabled" : "") + ">‹ Anterior</button>";
-      html += '<span class="small muted">Página ' + (state.clientPage + 1) + " de " + totalPages + " · " + list.length + " clientes</span>";
+      html += '<span class="pagination-info small muted">Página ' + (state.clientPage + 1) + " de " + totalPages + " · " + list.length + " clientes</span>";
       html += '<button class="btn" data-action="client-page" data-page="next"' + (state.clientPage >= totalPages - 1 ? " disabled" : "") + ">Próxima ›</button>";
       html += "</div>";
     }
