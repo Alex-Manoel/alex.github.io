@@ -1242,12 +1242,6 @@ function render() {
   if (!state.user) { renderAuth(); return; }
   if (state.loadError || !state.data) { renderLoadError(); return; }
   var html = "";
-  html += '<header class="topbar"><div class="topbar-inner">';
-  html += '<span class="avatar" aria-hidden="true">' + esc(displayName().charAt(0).toUpperCase()) + "</span>";
-  html += '<span class="who">' + esc(displayName()) + "</span>";
-  html += '<span class="spacer"></span>';
-  html += '<button class="btn logout-button" data-action="logout">Sair</button>';
-  html += "</div></header>";
   if (state.tab === "gestor" && !showManagerTab()) state.tab = "fila";
   html += '<nav class="mainnav"><div class="inner">';
   NAV.filter(function (n) { return n.id !== "gestor" || showManagerTab(); }).forEach(function (n) {
@@ -1276,6 +1270,14 @@ function render() {
   else if (state.tab === "gestor") html += viewManager();
   else if (state.tab === "ajustes") html += viewSettings();
   html += "</main>";
+  var sub = [roleLabel(state.profile.role), (state.data.settings.storeName || "").trim()].filter(Boolean).join(" · ");
+  html += '<footer class="profilebar"><div class="profilebar-inner">';
+  html += '<span class="avatar" aria-hidden="true">' + esc(displayName().charAt(0).toUpperCase()) + "</span>";
+  html += '<span class="who-wrap"><span class="who">' + esc(displayName()) + "</span>" +
+    (sub ? '<span class="who-sub">' + esc(sub) + "</span>" : "") + "</span>";
+  html += '<span class="spacer"></span>';
+  html += '<button class="btn logout-button" data-action="logout">Sair</button>';
+  html += "</div></footer>";
   document.getElementById("app").innerHTML = html;
   bindView();
 }
@@ -2275,8 +2277,8 @@ function bindView() {
   if (seller) seller.addEventListener("input", function () {
     state.data.settings.sellerName = seller.value;
     scheduleSettingsSave();
-    var who = document.querySelector(".topbar .who");
-    var avatar = document.querySelector(".topbar .avatar");
+    var who = document.querySelector(".profilebar .who");
+    var avatar = document.querySelector(".profilebar .avatar");
     if (who) who.textContent = displayName();
     if (avatar) avatar.textContent = displayName().charAt(0).toUpperCase();
   });
