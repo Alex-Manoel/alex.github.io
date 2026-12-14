@@ -114,7 +114,13 @@ button:focus-visible, .btn:focus-visible, a:focus-visible, summary:focus-visible
 .hidden { display: none !important; }
 
 /* Auth */
-.auth { max-width: 430px; margin: 0 auto; padding: 2rem 1rem 3rem; }
+.auth {
+  max-width: 430px; margin: 0 auto; padding: 1.5rem 1rem;
+  min-height: 100dvh; display: flex; flex-direction: column; justify-content: center;
+  text-align: center;
+}
+.auth .logo { margin-left: auto; margin-right: auto; }
+.auth form, .auth .notice, .auth .tabs-auth { text-align: left; }
 .auth .logo {
   width: 84px; height: 84px; border-radius: 20px; background: var(--surface);
   border: 1px solid var(--line);
