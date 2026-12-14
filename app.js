@@ -158,17 +158,19 @@ function waWebLink(phone, msg) {
   return "https://web.whatsapp.com/send/?phone=" + waPhone(phone) +
     "&text=" + encodeURIComponent(msg) + "&type=phone_number&app_absent=0";
 }
-// Botão principal: no PC, direto no WhatsApp Web, sem a tela
-// intermediária do wa.me ("Abrir app / Continuar para o WhatsApp Web").
-// O target tem nome fixo para o navegador reutilizar sempre a mesma aba
-// do WhatsApp Web já aberta, só trocando a conversa e o texto — em vez
-// de abrir uma guia nova a cada cliente (o que fazia o WhatsApp Web
-// mostrar a tela inicial em vez da conversa). No celular,
-// api.whatsapp.com.
+function waAppLink(phone, msg) {
+  return "whatsapp://send?phone=" + waPhone(phone) + "&text=" + encodeURIComponent(msg);
+}
+// Botão principal: no PC, direto no aplicativo do WhatsApp instalado
+// (whatsapp://send), que abre na conversa do cliente com o texto.
+// Testado pelo Alex: pelo WhatsApp Web o link caía na tela inicial sem
+// abrir a conversa; com o app instalado no computador, funciona.
+// Sem o app instalado, usar os links alternativos abaixo do botão.
+// No celular, api.whatsapp.com.
 function waMainLink(phone, msg) {
   return isMobile()
     ? { href: waApiLink(phone, msg), target: null }
-    : { href: waWebLink(phone, msg), target: "fila-whatsapp-web" };
+    : { href: waAppLink(phone, msg), target: null };
 }
 
 // ---------------- list parsing ----------------
