@@ -320,6 +320,7 @@ var state = {
   queueContactId: null,
   clientSearch: "",
   clientFilter: "todos",
+  clientPage: 0,
   editingClientId: null,
   statusMenuId: null,
   importText: "",
@@ -1486,7 +1487,11 @@ function viewClients() {
     html += '<div class="empty"><p>Nenhum cliente aqui' + (contacts.length ? " com esse filtro/busca" : " ainda") + ".</p>" +
       (contacts.length ? "" : '<button class="btn btn-primary" data-action="tab" data-tab="importar">Importar clientes</button>') + "</div>";
   } else {
-    var shown = list.slice(0, 300);
+    var pageSize = 15;
+    var totalPages = Math.max(1, Math.ceil(list.length / pageSize));
+    if (state.clientPage >= totalPages) state.clientPage = totalPages - 1;
+    if (state.clientPage < 0) state.clientPage = 0;
+    var shown = list.slice(state.clientPage * pageSize, state.clientPage * pageSize + pageSize);
     shown.forEach(function (c) {
       var msg = renderTemplate(activeTemplate().body, c, state.data.settings);
       var main = waMainLink(c.phone, msg);
@@ -1534,8 +1539,12 @@ function viewClients() {
           '<button class="btn grow" type="button" data-action="edit-client-cancel">Cancelar</button></div></form>';
       }
     });
-    if (list.length > shown.length) {
-      html += '<p class="small muted">Mostrando ' + shown.length + " de " + list.length + ". Use a busca para achar os demais.</p>";
+    if (totalPages > 1) {
+      html += '<div class="pagination">';
+      html += '<button class="btn" data-action="client-page" data-page="prev"' + (state.clientPage === 0 ? " disabled" : "") + ">‹ Anterior</button>";
+      html += '<span class="small muted">Página ' + (state.clientPage + 1) + " de " + totalPages + " · " + list.length + " clientes</span>";
+      html += '<button class="btn" data-action="client-page" data-page="next"' + (state.clientPage >= totalPages - 1 ? " disabled" : "") + ">Próxima ›</button>";
+      html += "</div>";
     }
   }
   html += '<div class="row space-top-lg">';
@@ -2044,6 +2053,7 @@ function bindView() {
   var search = document.getElementById("client-search");
   if (search) search.addEventListener("input", function () {
     state.clientSearch = search.value;
+    state.clientPage = 0;
     var pos = search.selectionStart;
     render();
     var again = document.getElementById("client-search");
@@ -2532,7 +2542,13 @@ document.addEventListener("click", function (ev) {
         render();
       });
   }
-  else if (action === "client-filter") { state.clientFilter = el.getAttribute("data-filter"); render(); }
+  else if (action === "client-filter") { state.clientFilter = el.getAttribute("data-filter"); state.clientPage = 0; render(); }
+  else if (action === "client-page") {
+    state.clientPage += el.getAttribute("data-page") === "next" ? 1 : -1;
+    if (state.clientPage < 0) state.clientPage = 0;
+    render();
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
   else if (action === "status-menu") {
     var sid = el.getAttribute("data-id");
     state.statusMenuId = state.statusMenuId === sid ? null : sid;
