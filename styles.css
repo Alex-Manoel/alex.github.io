@@ -261,6 +261,7 @@ nav.mainnav svg { width: 21px; height: 21px; flex: none; }
   border-style: dashed; font-size: 0.9rem;
 }
 .client-note.empty-note { color: var(--muted); }
+.client-wa-web { flex: none; white-space: nowrap; }
 .icon-btn {
   width: 2.5rem; height: 2.5rem; flex: none; border-radius: 10px;
   border: 1px solid var(--line); background: var(--surface); color: var(--muted);
@@ -412,7 +413,8 @@ label.manager-role-field { margin-bottom: 0; }
   .client-row .status-chip { width: 8.2rem; padding-left: 1.45rem; padding-right: 1.6rem; font-size: 0.84rem; }
   .client-row .status-chip.status-nao_quer { width: 9.6rem; }
   .client-note-row .icon-btn { width: 2.5rem; height: auto; min-height: 2.5rem; }
-  .client-note { font-size: 0.85rem; padding: 0.45rem 0.6rem; }
+  .client-note-row { flex-wrap: wrap; }
+  .client-note { flex-basis: 100%; font-size: 0.85rem; padding: 0.45rem 0.6rem; }
 }
 
 @media (max-width: 719px) { .brand-center { display: none; } .profilebar-inner { grid-template-columns: 1fr auto; } }

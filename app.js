@@ -510,6 +510,22 @@ function loadProfileData(profile, options) {
   state.clientFilter = "todos";
   state.importText = "";
   state.importAlready = false;
+  var settings = {
+    storeName: profile.store_name || "",
+    sellerName: profile.seller_name || "",
+    goal: profile.goal || 200,
+  };
+  if (canUseAdminControls()) {
+    if (state.tab !== "ajustes") state.tab = "gestor";
+    state.data = { settings: settings };
+    loadingUserId = null;
+    state.loading = false;
+    state.queueContactId = null;
+    state.queueMessage = null;
+    if (state.tab === "gestor" && !state.managerLoading) return loadManager(true);
+    render();
+    return Promise.resolve();
+  }
   render();
   return Promise.all([
     fetchAll("clients", "queued_at", true, profile.id),
@@ -540,11 +556,7 @@ function loadProfileData(profile, options) {
         queueTemplateIds.forEach(function (id) { persistTemplateInQueue(id, true); });
       }
       state.data = {
-        settings: {
-          storeName: profile.store_name || "",
-          sellerName: profile.seller_name || "",
-          goal: profile.goal || 200,
-        },
+        settings: settings,
         templates: templatesFinal,
         contacts: contacts,
         sends: sends,
@@ -839,7 +851,7 @@ function loadManager(force, refreshOwnData) {
       p_today_end: iso(new Date(year, month, day, 23, 59, 59).getTime()),
       p_tomorrow: iso(new Date(year, month, day + 1).getTime()),
     }),
-    refreshOwnData && ownerId ? Promise.all([
+    refreshOwnData && ownerId && !canUseAdminControls() ? Promise.all([
       fetchAll("clients", "queued_at", true, ownerId),
       fetchAll("sends", "sent_at", false, ownerId),
     ]) : null,
@@ -1249,9 +1261,14 @@ function render() {
   if (!state.user) { renderAuth(); return; }
   if (state.loadError || !state.data) { renderLoadError(); return; }
   var html = "";
+  var adminOnly = canUseAdminControls();
+  if (adminOnly && state.tab !== "ajustes") state.tab = "gestor";
   if (state.tab === "gestor" && !showManagerTab()) state.tab = "fila";
   html += '<nav class="mainnav"><div class="inner">';
-  NAV.filter(function (n) { return n.id !== "gestor" || showManagerTab(); }).forEach(function (n) {
+  NAV.filter(function (n) {
+    if (adminOnly) return n.id === "gestor" || n.id === "ajustes";
+    return n.id !== "gestor" || showManagerTab();
+  }).forEach(function (n) {
     var label = n.id === "gestor" ? managerTabLabel() : n.label;
     html += '<button data-action="tab" data-tab="' + n.id + '" class="' + (state.tab === n.id ? "active" : "") + '">' + n.icon + "<span>" + label + "</span></button>";
   });
@@ -1282,7 +1299,8 @@ function render() {
   html += '<span class="profile-left"><span class="avatar" aria-hidden="true">' + esc(displayName().charAt(0).toUpperCase()) + "</span>";
   html += '<span class="who-wrap"><span class="who">' + esc(displayName()) + "</span>" +
     (sub ? '<span class="who-sub">' + esc(sub) + "</span>" : "") + "</span></span>";
-  html += '<span class="brand-center"><img src="./favicon.svg" alt="" width="34" height="34" /><span class="brand-name">Fila de Mensagens</span></span>';
+  var brandIcon = document.querySelector('link[rel="icon"]').getAttribute("href");
+  html += '<span class="brand-center"><img src="' + esc(brandIcon) + '" alt="" width="34" height="34" /><span class="brand-name">Fila de Mensagens</span></span>';
   html += '<button class="btn logout-button" data-action="logout">Sair</button>';
   html += "</div></footer>";
   document.getElementById("app").innerHTML = html;
@@ -1533,6 +1551,9 @@ function viewClients() {
       html += '<a class="icon-btn" href="' + esc(main.href) + '"' + (main.target ? ' target="' + main.target + '" rel="noopener"' : "") +
         ' aria-label="Abrir WhatsApp de ' + esc(c.name || c.phone) + '" title="Abrir no WhatsApp">' +
         '<svg viewBox="0 0 24 24" width="20" height="20" fill="var(--wa)"><path d="M12 2a10 10 0 0 0-8.6 15.1L2 22l5.1-1.3A10 10 0 1 0 12 2zm5.4 14.1c-.2.6-1.3 1.2-1.8 1.2-.5.1-1 .2-3.4-.7-2.9-1.2-4.7-4.1-4.9-4.3-.1-.2-1.1-1.5-1.1-2.9s.7-2 1-2.3c.2-.3.5-.3.7-.3h.5c.2 0 .4 0 .6.5l.9 2.1c.1.2.1.4 0 .6l-.4.6-.4.5c-.1.1-.3.3-.1.6.2.3.8 1.4 1.8 2.2 1.2 1.1 2.3 1.5 2.6 1.6.3.1.5.1.7-.1l1-1.2c.2-.3.4-.2.7-.1l2.1 1c.3.2.5.3.6.4 0 .1 0 .7-.2 1.2z"/></svg></a>';
+      html += '<a class="btn client-wa-web" href="' + esc(waWebLink(c.phone, msg)) +
+        '" target="_blank" rel="noopener" aria-label="Abrir WhatsApp Web de ' + esc(c.name || c.phone) +
+        '">WhatsApp Web</a>';
       html += '<button class="icon-btn" data-action="edit-client" data-id="' + esc(c.id) + '" aria-label="Editar ' + esc(c.name || c.phone) + '" title="Editar">✎</button>';
       html += '<button class="icon-btn" data-action="delete-client" data-id="' + esc(c.id) + '" aria-label="Excluir ' + esc(c.name || c.phone) + '" title="Excluir">✕</button>';
       html += "</div>";
@@ -1764,21 +1785,29 @@ function scheduleTemplateSave(t) {
 function viewSettings() {
   var st = state.data.settings;
   var impersonating = isImpersonating();
+  var adminOnly = canUseAdminControls();
   var html = '<section class="card"><h2>' + (impersonating ? "Dados deste perfil" : "Meus dados") + "</h2>";
-  html += '<p class="small muted">Conta: <b>' + esc(state.profile.email || state.user.email) + "</b> · " + state.data.contacts.length + " cliente(s) na base</p>";
-  html += '<label class="field"><span>Seu nome (variável {vendedor})</span><input id="set-seller" value="' + esc(st.sellerName) + '" placeholder="Ex.: Alex"></label>';
-  html += '<label class="field"><span>Nome da loja (variável {loja})</span><input id="set-store" value="' + esc(st.storeName) + '" placeholder="Ex.: Valdar Móveis"></label>';
-  html += '<label class="field"><span>Meta de contatos por mês</span><input id="set-goal" type="number" min="1" max="100000" inputmode="numeric" value="' + esc(st.goal) + '"></label>';
+  html += '<p class="small muted">Conta: <b>' + esc(state.profile.email || state.user.email) + "</b>" +
+    (adminOnly ? "" : " · " + state.data.contacts.length + " cliente(s) na base") + "</p>";
+  html += '<label class="field"><span>' + (adminOnly ? "Seu nome" : "Seu nome (variável {vendedor})") +
+    '</span><input id="set-seller" value="' + esc(st.sellerName) + '" placeholder="Ex.: Alex"></label>';
+  html += '<label class="field"><span>' + (adminOnly ? "Nome da loja" : "Nome da loja (variável {loja})") +
+    '</span><input id="set-store" value="' + esc(st.storeName) + '" placeholder="Ex.: Valdar Móveis"></label>';
+  if (!adminOnly) {
+    html += '<label class="field"><span>Meta de contatos por mês</span><input id="set-goal" type="number" min="1" max="100000" inputmode="numeric" value="' + esc(st.goal) + '"></label>';
+  }
   html += '<p class="small muted">Salvo automaticamente na nuvem para este perfil, em qualquer aparelho.</p></section>';
 
-  html += '<section class="card"><h2>Backup ' +
-    (impersonating ? "deste perfil" : "dos meus dados") + "</h2>";
-  html += '<p class="small muted">Os dados já ficam na nuvem, mas exportar um backup de vez em quando continua sendo uma boa segurança. Importar um backup substitui clientes, modelos e histórico ' +
-    (impersonating ? "deste perfil" : "desta conta") + " pelos dados do arquivo.</p>";
-  html += '<div class="row"><button class="btn btn-primary grow" data-action="export-backup">Exportar backup (.json)</button></div>';
-  html += '<label class="field backup-field"><span>Importar backup (substitui os dados deste perfil)</span>' +
-    '<input id="backup-file" type="file" accept=".json,application/json" aria-label="Arquivo de backup em JSON"></label>';
-  html += '<div id="backup-confirm"></div></section>';
+  if (!adminOnly) {
+    html += '<section class="card"><h2>Backup ' +
+      (impersonating ? "deste perfil" : "dos meus dados") + "</h2>";
+    html += '<p class="small muted">Os dados já ficam na nuvem, mas exportar um backup de vez em quando continua sendo uma boa segurança. Importar um backup substitui clientes, modelos e histórico ' +
+      (impersonating ? "deste perfil" : "desta conta") + " pelos dados do arquivo.</p>";
+    html += '<div class="row"><button class="btn btn-primary grow" data-action="export-backup">Exportar backup (.json)</button></div>';
+    html += '<label class="field backup-field"><span>Importar backup (substitui os dados deste perfil)</span>' +
+      '<input id="backup-file" type="file" accept=".json,application/json" aria-label="Arquivo de backup em JSON"></label>';
+    html += '<div id="backup-confirm"></div></section>';
+  }
 
   if (!impersonating) {
     html += '<section class="card"><h2>Senha da conta</h2>';
@@ -1790,6 +1819,8 @@ function viewSettings() {
     html += '<section class="card"><h2>Senha da conta</h2>';
     html += '<p class="small muted">Você está operando o perfil de outra pessoa como ADM. A troca de senha fica oculta aqui para não trocar a sua senha por engano; a senha desta pessoa só pode ser alterada por ela ou por recuperação de senha no Supabase.</p></section>';
   }
+
+  if (adminOnly) return html;
 
   html += '<section class="card"><h2>' +
     (impersonating ? "Excluir dados ou conta deste perfil" : "Excluir meus dados") + "</h2>";
@@ -2439,9 +2470,7 @@ document.addEventListener("click", function (ev) {
   else if (action === "exit-profile") {
     if (!isAdmin() || state.busy || !state.ownProfile) return;
     state.notice = "";
-    loadProfileData(state.ownProfile, { tab: "gestor" }).then(function () {
-      return loadManager(true);
-    });
+    loadProfileData(state.ownProfile, { tab: "gestor" });
     window.scrollTo(0, 0);
   }
   else if (action === "manager-distribute") doManagerDistribute(el);
@@ -2747,9 +2776,7 @@ document.addEventListener("click", function (ev) {
         state.busy = false;
         state.manager = null;
         toast("Conta de " + targetName + " excluída.");
-        return loadProfileData(state.ownProfile, { tab: "gestor" }).then(function () {
-          return loadManager(true);
-        });
+        return loadProfileData(state.ownProfile, { tab: "gestor" });
       })
       .catch(function (err) {
         state.busy = false;
